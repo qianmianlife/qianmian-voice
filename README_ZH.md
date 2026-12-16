@@ -10,6 +10,8 @@
 > **Windows 专属 · 本地优先、零后门的 AI 语音输入与选中文本语音改写工具**（Typeless / Wispr Flow 免费开源平替）。
 > 基于阿里官方 **SenseVoice-Small (ONNX int8)** 离线免费语音识别、经全量源码审计的 **CapsWriter-Offline（MIT）** 中文后处理内核，叠加原创**无焦点黑曜石悬浮波形胶囊**、**原剪贴板无损保护上屏**、**Typeless 风格 AI 口语整理**与**选中文字语音改写/翻译**。
 
+![千面声匣 QianmianVoice 实机界面预览](assets/preview.png)
+
 ---
 
 ## 核心特性

@@ -9,6 +9,8 @@
 
 > A **local-first, zero-backdoor, privacy-hardened AI voice dictation & voice-command rewriter for Windows** — an open-source alternative to paid tools like Typeless / Wispr Flow, built with **SenseVoice-Small (ONNX int8)**, audited **CapsWriter-Offline** Chinese NLP, a non-activating obsidian floating waveform pill, and optional OpenAI-compatible / Ollama polishing.
 
+![QianmianVoice (千面声匣) UI Preview](assets/preview.png)
+
 ---
 
 ## Key Features

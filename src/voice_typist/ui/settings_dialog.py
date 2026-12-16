@@ -1,0 +1,979 @@
+"""Sleek dark PySide6 Settings, Hotwords Glossary, History, and Security Transparency dialog."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import threading
+from typing import Callable
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..audio_capture import list_input_devices
+from ..config import (
+    APP_NAME,
+    ASR_PROVIDER_PRESETS,
+    AppConfig,
+    COMMAND_HOTKEY_PRESETS,
+    DATA_DIR,
+    HOT_RULES_FILE,
+    HOTKEY_PRESETS,
+    HOTWORDS_FILE,
+    LLM_PROVIDER_PRESETS,
+    POLISH_STYLES,
+    HistoryEntry,
+    clear_history,
+    get_user_secrets_file,
+    load_history,
+)
+from ..llm_polisher import LlmPolisher, detect_local_ollama_models
+from ..win_hotkey import vk_to_friendly_name
+
+DARK_QSS = """
+QDialog, QWidget {
+    background-color: #101218;
+    color: #ECEEF4;
+    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-size: 13px;
+}
+QTabWidget::pane {
+    border: 1px solid #232736;
+    border-radius: 10px;
+    background-color: #151822;
+    padding: 8px;
+}
+QTabBar::tab {
+    background-color: #151822;
+    color: #9BA3B8;
+    padding: 8px 16px;
+    margin-right: 4px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    border: 1px solid #232736;
+    border-bottom: none;
+}
+QTabBar::tab:selected {
+    background-color: #1E2232;
+    color: #EBD0A7;
+    font-weight: 600;
+}
+QGroupBox {
+    border: 1px solid #252A3A;
+    border-radius: 8px;
+    margin-top: 12px;
+    padding: 12px 12px 10px 12px;
+    font-weight: 600;
+    color: #EBD0A7;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    padding: 0 6px;
+}
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
+    background-color: #0D0F15;
+    border: 1px solid #2A3044;
+    border-radius: 6px;
+    padding: 6px 8px;
+    color: #F2F4F8;
+    selection-background-color: #3B4970;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {
+    border: 1px solid #EBD0A7;
+}
+QPushButton {
+    background-color: #202536;
+    border: 1px solid #323A52;
+    border-radius: 7px;
+    padding: 7px 14px;
+    color: #F2F4F8;
+}
+QPushButton:hover {
+    background-color: #2A3147;
+    border-color: #EBD0A7;
+}
+QPushButton#primaryBtn {
+    background-color: #D9B784;
+    color: #101218;
+    border: none;
+    font-weight: 700;
+}
+QPushButton#primaryBtn:hover {
+    background-color: #EBD0A7;
+}
+QCheckBox {
+    spacing: 8px;
+    color: #E3E7F0;
+}
+QLabel#mutedHint {
+    color: #8E97AE;
+    font-size: 12px;
+}
+"""
+
+
+class HotkeyCaptureButton(QPushButton):
+    """Click once, then press any single key or modifier+key combo to record a custom hotkey."""
+
+    captured = Signal(str)
+
+    def __init__(self, on_capture_toggle: Callable[[bool], None] | None = None) -> None:
+        super().__init__("录制自定义快捷键")
+        self._capturing = False
+        self._on_capture_toggle = on_capture_toggle
+        self.clicked.connect(self._toggle_capture)
+
+    def _toggle_capture(self) -> None:
+        self._capturing = not self._capturing
+        if self._capturing:
+            self.setText("请按下任意按键或组合键...（Esc 退出）")
+            self.setFocus()
+            if self._on_capture_toggle:
+                self._on_capture_toggle(True)
+        else:
+            self._finish_capture(None)
+
+    def _finish_capture(self, spec: str | None) -> None:
+        self._capturing = False
+        self.setText("录制自定义快捷键")
+        if self._on_capture_toggle:
+            self._on_capture_toggle(False)
+        if spec:
+            self.captured.emit(spec)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self._capturing:
+            super().keyPressEvent(event)
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            self._finish_capture(None)
+            return
+        vk = int(event.nativeVirtualKey())
+        if vk <= 0:
+            return
+        key_token = vk_to_friendly_name(vk)
+        mods = event.modifiers()
+        mod_parts: list[str] = []
+        is_pure_mod = key_token in (
+            "left_alt", "right_alt", "left_ctrl", "right_ctrl", "left_shift", "right_shift", "win"
+        )
+        if not is_pure_mod:
+            if mods & Qt.KeyboardModifier.ControlModifier:
+                mod_parts.append("ctrl")
+            if mods & Qt.KeyboardModifier.AltModifier:
+                mod_parts.append("alt")
+            if mods & Qt.KeyboardModifier.ShiftModifier:
+                mod_parts.append("shift")
+            if mods & Qt.KeyboardModifier.MetaModifier:
+                mod_parts.append("win")
+        spec = "+".join(mod_parts + [key_token]) if mod_parts else key_token
+        self._finish_capture(spec)
+
+
+class QuickHotwordDialog(QDialog):
+    """Lightweight 1-second dialog to add a misrecognized word pair directly to hotwords.txt."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"{APP_NAME} · 快加纠错热词")
+        self.resize(440, 210)
+        self.setStyleSheet(DARK_QSS)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        hint = QLabel("输入正确的词（必填）和刚才被听错的词（选填，多个用 | 隔开），保存后立即生效：")
+        hint.setObjectName("mutedHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        form = QFormLayout()
+        self.correct_edit = QLineEdit()
+        self.correct_edit.setPlaceholderText("例如：GitHub 或 人工智能")
+        self.wrong_edit = QLineEdit()
+        self.wrong_edit.setPlaceholderText("例如：电话不 | 吉哈布（留空则自动按拼音模糊匹配）")
+        form.addRow("正确写法：", self.correct_edit)
+        form.addRow("易错别名：", self.wrong_edit)
+        layout.addLayout(form)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.clicked.connect(self.reject)
+        ok_btn = QPushButton("加入热词库")
+        ok_btn.setObjectName("primaryBtn")
+        ok_btn.clicked.connect(self._validate_and_accept)
+        row.addWidget(cancel_btn)
+        row.addWidget(ok_btn)
+        layout.addLayout(row)
+
+    def _validate_and_accept(self) -> None:
+        if not self.correct_edit.text().strip():
+            QMessageBox.warning(self, "提示", "请先输入正确写法")
+            return
+        self.accept()
+
+    def build_hotword_line(self) -> str:
+        target = self.correct_edit.text().strip()
+        aliases = [p.strip() for p in self.wrong_edit.text().split("|") if p.strip()]
+        if aliases:
+            return " | ".join([target] + aliases)
+        return target
+
+
+class SettingsDialog(QDialog):
+    """Main tabbed configuration, hotword glossary, history, and security audit dialog."""
+
+    test_finished = Signal(bool, str)
+    ollama_detected = Signal(list)
+
+    def __init__(
+        self,
+        cfg: AppConfig,
+        *,
+        on_save: Callable[[AppConfig, str, str, bool], None],
+        is_autostart_fn: Callable[[], bool],
+        on_pause_hook: Callable[[bool], None] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._cfg = cfg
+        self._on_save = on_save
+        self._is_autostart_fn = is_autostart_fn
+        self._on_pause_hook = on_pause_hook
+        self._polisher = LlmPolisher()
+
+        self.setWindowTitle(f"{APP_NAME} · 设置、词库与历史")
+        self.resize(780, 640)
+        self.setStyleSheet(DARK_QSS)
+
+        self.test_finished.connect(self._on_llm_test_result)
+        self.ollama_detected.connect(self._on_ollama_detected)
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(16, 14, 16, 14)
+        root_layout.setSpacing(12)
+
+        self.tabs = QTabWidget()
+        root_layout.addWidget(self.tabs, 1)
+
+        self._build_general_tab()
+        self._build_llm_tab()
+        self._build_hotwords_tab()
+        self._build_history_tab()
+        self._build_security_tab()
+
+        # Bottom action bar
+        btn_row = QHBoxLayout()
+        status_hint = QLabel("非敏感偏好保存在本地 data/；API 密钥单独加密存于当前 Windows 账号保险箱，软件目录零残留。")
+        status_hint.setObjectName("mutedHint")
+        btn_row.addWidget(status_hint, 1)
+
+        cancel_btn = QPushButton("取消")
+        cancel_btn.clicked.connect(self.reject)
+        save_btn = QPushButton("保存并立即生效")
+        save_btn.setObjectName("primaryBtn")
+        save_btn.clicked.connect(self._save_and_close)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(save_btn)
+        root_layout.addLayout(btn_row)
+
+        self._load_values_into_ui()
+
+    # ------------------------------------------------------------------
+    # Tab 1: Hotkeys, Audio & CapsWriter Chinese Engine
+    # ------------------------------------------------------------------
+    def _build_general_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(10)
+
+        hk_box = QGroupBox("热键与录音交互")
+        hk_form = QFormLayout(hk_box)
+        hk_form.setSpacing(10)
+
+        hk_row = QHBoxLayout()
+        self.hotkey_combo = QComboBox()
+        for code, label in HOTKEY_PRESETS:
+            self.hotkey_combo.addItem(label, code)
+        self.hotkey_combo.setMinimumWidth(240)
+        self.custom_hotkey_edit = QLineEdit()
+        self.custom_hotkey_edit.setPlaceholderText("当前热键标识（如 both_alt / f2 / alt+space）")
+        self.capture_btn = HotkeyCaptureButton(on_capture_toggle=self._on_pause_hook)
+        self.capture_btn.captured.connect(self._on_custom_hotkey_captured)
+        self.hotkey_combo.currentIndexChanged.connect(self._on_hotkey_preset_changed)
+        hk_row.addWidget(self.hotkey_combo)
+        hk_row.addWidget(self.capture_btn)
+        hk_form.addRow("快捷预设：", hk_row)
+        hk_form.addRow("生效键值：", self.custom_hotkey_edit)
+
+        self.trigger_mode_combo = QComboBox()
+        self.trigger_mode_combo.addItem("单按切换（按一次开始，再按一次结束上屏 · 推荐）", "toggle")
+        self.trigger_mode_combo.addItem("按住说话（按住录音，松开立即识别上屏）", "hold")
+        hk_form.addRow("触发方式：", self.trigger_mode_combo)
+
+        # Secondary Command Rewrite Hotkey (Selection Rewrite / Translation / AI Generation)
+        cmd_top = QHBoxLayout()
+        self.chk_cmd_enabled = QCheckBox("启用「选中文字语音改写/翻译」（需配置 AI 接口）")
+        self.chk_cmd_empty_gen = QCheckBox("未选中时支持直接语音生成")
+        cmd_top.addWidget(self.chk_cmd_enabled)
+        cmd_top.addWidget(self.chk_cmd_empty_gen)
+        cmd_top.addStretch(1)
+        hk_form.addRow("指令改写：", cmd_top)
+
+        cmd_row = QHBoxLayout()
+        self.cmd_hotkey_combo = QComboBox()
+        for code, label in COMMAND_HOTKEY_PRESETS:
+            self.cmd_hotkey_combo.addItem(label, code)
+        self.cmd_hotkey_combo.setMinimumWidth(240)
+        self.cmd_hotkey_edit = QLineEdit()
+        self.cmd_hotkey_edit.setPlaceholderText("指令键（如 ctrl+alt / alt+q / f4）")
+        self.cmd_hotkey_edit.setMaximumWidth(145)
+        self.cmd_capture_btn = HotkeyCaptureButton(on_capture_toggle=self._on_pause_hook)
+        self.cmd_capture_btn.setText("录指令键")
+        self.cmd_capture_btn.captured.connect(self._on_custom_cmd_hotkey_captured)
+        self.cmd_hotkey_combo.currentIndexChanged.connect(self._on_cmd_hotkey_preset_changed)
+        cmd_row.addWidget(self.cmd_hotkey_combo, 1)
+        cmd_row.addWidget(self.cmd_hotkey_edit)
+        cmd_row.addWidget(self.cmd_capture_btn)
+        hk_form.addRow("指令热键：", cmd_row)
+
+        tip = QLabel("提示：录音中按 Esc 可随时取消；单按左右 Alt 不触菜单栏；Ctrl+Alt 单按自动放行微信截图(Ctrl+Alt+A)等三键组合。")
+        tip.setObjectName("mutedHint")
+        tip.setWordWrap(True)
+        hk_form.addRow("", tip)
+        layout.addWidget(hk_box)
+
+        audio_box = QGroupBox("麦克风与语音识别引擎（本地免费 / 云端满血中英混读一键切换）")
+        audio_form = QFormLayout(audio_box)
+        audio_form.setSpacing(8)
+
+        dev_row = QHBoxLayout()
+        self.mic_combo = QComboBox()
+        refresh_mic_btn = QPushButton("刷新设备")
+        refresh_mic_btn.clicked.connect(self._populate_microphones)
+        dev_row.addWidget(self.mic_combo, 1)
+        dev_row.addWidget(refresh_mic_btn)
+        audio_form.addRow("输入麦克风：", dev_row)
+
+        self.asr_provider_combo = QComboBox()
+        for key, meta in ASR_PROVIDER_PRESETS.items():
+            self.asr_provider_combo.addItem(meta["label"], key)
+        self.asr_provider_combo.currentIndexChanged.connect(self._on_asr_provider_changed)
+        audio_form.addRow("识别引擎：", self.asr_provider_combo)
+
+        self.cloud_asr_panel = QWidget()
+        cloud_asr_layout = QHBoxLayout(self.cloud_asr_panel)
+        cloud_asr_layout.setContentsMargins(0, 0, 0, 0)
+        cloud_asr_layout.setSpacing(6)
+        self.asr_base_url_edit = QLineEdit()
+        self.asr_base_url_edit.setPlaceholderText("ASR Base URL（如 https://api.groq.com/openai/v1）")
+        self.asr_model_edit = QLineEdit()
+        self.asr_model_edit.setPlaceholderText("模型名（如 whisper-large-v3-turbo）")
+        self.asr_model_edit.setMaximumWidth(195)
+        self.asr_api_key_edit = QLineEdit()
+        self.asr_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.asr_api_key_edit.setPlaceholderText("ASR API Key（DPAPI 加密，失败自动回退本地）")
+        cloud_asr_layout.addWidget(self.asr_base_url_edit, 1)
+        cloud_asr_layout.addWidget(self.asr_model_edit)
+        cloud_asr_layout.addWidget(self.asr_api_key_edit, 1)
+        audio_form.addRow("云端配置：", self.cloud_asr_panel)
+
+        lang_row = QHBoxLayout()
+        self.lang_combo = QComboBox()
+        for code, label in [
+            ("auto", "中英日韩粤 自动检测（推荐）"),
+            ("zh", "强制普通话"),
+            ("en", "强制英文"),
+            ("yue", "粤语"),
+            ("ja", "日语"),
+            ("ko", "韩语"),
+        ]:
+            self.lang_combo.addItem(label, code)
+        self.threads_spin = QSpinBox()
+        self.threads_spin.setRange(1, 16)
+        lang_row.addWidget(self.lang_combo, 1)
+        lang_row.addWidget(QLabel("本地线程："))
+        lang_row.addWidget(self.threads_spin)
+        audio_form.addRow("语言设置：", lang_row)
+        layout.addWidget(audio_box)
+
+        zh_box = QGroupBox("CapsWriter 中文强效后处理与体验")
+        zh_layout = QVBoxLayout(zh_box)
+        row1 = QHBoxLayout()
+        self.chk_simplified = QCheckBox("繁体自动转简体")
+        self.chk_itn = QCheckBox("中文数字转阿拉伯数字（成语保护）")
+        self.chk_spacing = QCheckBox("中英文自动加空格 & 拼读合并")
+        row1.addWidget(self.chk_simplified)
+        row1.addWidget(self.chk_itn)
+        row1.addWidget(self.chk_spacing)
+        zh_layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self.chk_hotwords = QCheckBox("拼音音素模糊热词纠错")
+        self.chk_filler_clean = QCheckBox("离线 0 费用智能去口癖与结巴")
+        self.hw_thresh_spin = QDoubleSpinBox()
+        self.hw_thresh_spin.setRange(0.60, 0.98)
+        self.hw_thresh_spin.setSingleStep(0.05)
+        self.hw_thresh_spin.setDecimals(2)
+        row2.addWidget(self.chk_hotwords)
+        row2.addWidget(self.chk_filler_clean)
+        row2.addWidget(QLabel("热词阈值："))
+        row2.addWidget(self.hw_thresh_spin)
+        row2.addStretch(1)
+        zh_layout.addLayout(row2)
+
+        row_mode = QHBoxLayout()
+        row_mode.addWidget(QLabel("句末句号："))
+        self.punc_policy_combo = QComboBox()
+        self.punc_policy_combo.addItem("单句自动去尾句号（聊天自然 · 推荐）", "single")
+        self.punc_policy_combo.addItem("保留全部标点", "off")
+        self.punc_policy_combo.addItem("总是去除尾句号", "always")
+        row_mode.addWidget(self.punc_policy_combo, 1)
+        row_mode.addWidget(QLabel("上屏方式："))
+        self.input_method_combo = QComboBox()
+        self.input_method_combo.addItem("安全粘贴（保留文字与截图 · 推荐）", "clipboard")
+        self.input_method_combo.addItem("纯 Unicode 直输（零剪贴板触碰）", "unicode")
+        row_mode.addWidget(self.input_method_combo, 1)
+        zh_layout.addLayout(row_mode)
+
+        row3 = QHBoxLayout()
+        self.chk_sounds = QCheckBox("零冲突提示音")
+        self.chk_pill = QCheckBox("多屏悬浮波形胶囊")
+        self.chk_restore_clip = QCheckBox("粘贴后还原文字/截图剪贴板")
+        self.chk_autostart = QCheckBox("开机自启动")
+        row3.addWidget(self.chk_sounds)
+        row3.addWidget(self.chk_pill)
+        row3.addWidget(self.chk_restore_clip)
+        row3.addWidget(self.chk_autostart)
+        zh_layout.addLayout(row3)
+        layout.addWidget(zh_box)
+        layout.addStretch(1)
+
+        self.tabs.addTab(tab, "热键与引擎")
+
+    # ------------------------------------------------------------------
+    # Tab 2: AI Oral-to-Written Polisher
+    # ------------------------------------------------------------------
+    def _build_llm_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(10)
+
+        self.chk_llm_enabled = QCheckBox("开启普通 Alt 听写自动 AI 润色（关闭时 0.15s 极速直出；不影响 Ctrl+Alt 选中改写）")
+        layout.addWidget(self.chk_llm_enabled)
+
+        api_box = QGroupBox("接口配置（OpenAI 兼容，自填 Key，完全独立）")
+        form = QFormLayout(api_box)
+        form.setSpacing(9)
+
+        self.provider_combo = QComboBox()
+        for key, meta in LLM_PROVIDER_PRESETS.items():
+            self.provider_combo.addItem(meta["label"], key)
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        form.addRow("服务商预设：", self.provider_combo)
+
+        self.base_url_edit = QLineEdit()
+        self.base_url_edit.setPlaceholderText("例如：https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1")
+        form.addRow("Base URL：", self.base_url_edit)
+
+        self.model_edit = QLineEdit()
+        self.model_edit.setPlaceholderText("例如：deepseek-chat / qwen-turbo / Qwen/Qwen2.5-7B-Instruct")
+        form.addRow("模型名称：", self.model_edit)
+
+        key_row = QHBoxLayout()
+        self.api_key_edit = QLineEdit()
+        self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.api_key_edit.setPlaceholderText("粘贴你的 API Key（本地 Ollama 可留空）")
+        self.show_key_btn = QPushButton("显示")
+        self.show_key_btn.setCheckable(True)
+        self.show_key_btn.toggled.connect(
+            lambda checked: (
+                self.api_key_edit.setEchoMode(
+                    QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+                ),
+                self.show_key_btn.setText("隐藏" if checked else "显示"),
+            )
+        )
+        self.test_llm_btn = QPushButton("测试连接")
+        self.test_llm_btn.clicked.connect(self._run_llm_test)
+        self.detect_ollama_btn = QPushButton("探测本机 Ollama")
+        self.detect_ollama_btn.clicked.connect(self._run_ollama_detect)
+        key_row.addWidget(self.api_key_edit, 1)
+        key_row.addWidget(self.show_key_btn)
+        key_row.addWidget(self.test_llm_btn)
+        key_row.addWidget(self.detect_ollama_btn)
+        form.addRow("API Key：", key_row)
+
+        self.test_status_label = QLabel("")
+        self.test_status_label.setObjectName("mutedHint")
+        self.test_status_label.setWordWrap(True)
+        form.addRow("", self.test_status_label)
+        layout.addWidget(api_box)
+
+        style_box = QGroupBox("整理风格与场景提示")
+        s_form = QFormLayout(style_box)
+        self.style_combo = QComboBox()
+        for key, meta in POLISH_STYLES.items():
+            self.style_combo.addItem(meta["label"], key)
+        s_form.addRow("默认风格：", self.style_combo)
+
+        self.chk_app_hint = QCheckBox("传递当前应用类别提示（仅传“代码编辑器/即时聊天”等类别词，绝不读取屏幕内容）")
+        s_form.addRow("", self.chk_app_hint)
+
+        self.custom_prompt_edit = QPlainTextEdit()
+        self.custom_prompt_edit.setPlaceholderText("可选：补充你的个人风格偏好，例如“技术讨论尽量保留英文原词，不要翻译变量名”")
+        self.custom_prompt_edit.setMaximumHeight(95)
+        s_form.addRow("补充要求：", self.custom_prompt_edit)
+        layout.addWidget(style_box)
+        layout.addStretch(1)
+
+        self.tabs.addTab(tab, "AI 口语整理")
+
+    # ------------------------------------------------------------------
+    # Tab 3: Hotwords & Rules (CapsWriter Phoneme RAG format)
+    # ------------------------------------------------------------------
+    def _build_hotwords_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(8)
+
+        hint = QLabel(
+            "拼音音素热词（源自 CapsWriter）：每行一个词；可用 | 补充常见误识别名（如 GitHub | 电话不），"
+            "用 ~~~ 指定上下文黑名单。保存后立即热重载，离线直出和 AI 整理同时受益！"
+        )
+        hint.setObjectName("mutedHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.hotwords_edit = QPlainTextEdit()
+        layout.addWidget(self.hotwords_edit, 3)
+
+        rule_lbl = QLabel("精确正则替换规则（格式：原模式 = 替换文本，等号两侧各留 1 个空格）：")
+        rule_lbl.setObjectName("mutedHint")
+        layout.addWidget(rule_lbl)
+
+        self.hot_rules_edit = QPlainTextEdit()
+        self.hot_rules_edit.setMaximumHeight(110)
+        layout.addWidget(self.hot_rules_edit, 1)
+
+        self.tabs.addTab(tab, "专属热词库")
+
+    # ------------------------------------------------------------------
+    # Tab 4: Local Dictation History
+    # ------------------------------------------------------------------
+    def _build_history_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(8)
+
+        top = QHBoxLayout()
+        self.chk_save_history = QCheckBox("在本地保存最近 100 条转写记录（仅存本机 data/history.json）")
+        top.addWidget(self.chk_save_history, 1)
+        refresh_btn = QPushButton("刷新")
+        refresh_btn.clicked.connect(self._reload_history_list)
+        clear_btn = QPushButton("清空记录")
+        clear_btn.clicked.connect(self._clear_history_clicked)
+        top.addWidget(refresh_btn)
+        top.addWidget(clear_btn)
+        layout.addLayout(top)
+
+        self.history_list = QListWidget()
+        self.history_list.currentRowChanged.connect(self._on_history_selected)
+        layout.addWidget(self.history_list, 2)
+
+        detail_box = QGroupBox("详情对比")
+        d_layout = QVBoxLayout(detail_box)
+        self.hist_final_view = QPlainTextEdit()
+        self.hist_final_view.setReadOnly(True)
+        self.hist_final_view.setMaximumHeight(85)
+        self.hist_raw_view = QPlainTextEdit()
+        self.hist_raw_view.setReadOnly(True)
+        self.hist_raw_view.setMaximumHeight(65)
+        d_layout.addWidget(QLabel("最终上屏文本："))
+        d_layout.addWidget(self.hist_final_view)
+        d_layout.addWidget(QLabel("本地识别原话："))
+        d_layout.addWidget(self.hist_raw_view)
+
+        copy_row = QHBoxLayout()
+        copy_final_btn = QPushButton("复制最终文本")
+        copy_final_btn.clicked.connect(lambda: self._copy_text(self.hist_final_view.toPlainText()))
+        copy_raw_btn = QPushButton("复制识别原话")
+        copy_raw_btn.clicked.connect(lambda: self._copy_text(self.hist_raw_view.toPlainText()))
+        copy_row.addWidget(copy_final_btn)
+        copy_row.addWidget(copy_raw_btn)
+        copy_row.addStretch(1)
+        d_layout.addLayout(copy_row)
+        layout.addWidget(detail_box, 1)
+
+        self._history_entries: list[HistoryEntry] = []
+        self.tabs.addTab(tab, "最近记录")
+
+    # ------------------------------------------------------------------
+    # Tab 5: Security & Zero-Backdoor Transparency
+    # ------------------------------------------------------------------
+    def _build_security_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(10)
+
+        info = QPlainTextEdit()
+        info.setReadOnly(True)
+        info.setPlainText(
+            f"【{APP_NAME} · 零后门与隐私安全声明】\n\n"
+            "1. 默认语音识别 100% 本机离线运行：\n"
+            "   - 默认使用官方 k2-fsa/sherpa-onnx 导出的纯权重文件（model.int8.onnx + tokens.txt），\n"
+            "     不加载任何可执行 pickle/pt 权重，录音只在内存中处理，绝不上传第三方云端。\n"
+            "   - 仅当你主动在「热键与引擎」切换为云端 ASR 引擎时，才会向你填写的 ASR Base URL 发送音频。\n\n"
+            "2. 外连白名单严格锁死：\n"
+            "   - 源码中无任何遥测、埋点、崩溃上报、账号系统或静默自动更新。\n"
+            "   - 唯一可能产生的网络请求，是你主动配置的云端 ASR 或「AI 口语整理」Base URL；\n"
+            "     使用默认本机 SenseVoice 且关闭云端 AI 整理（或改用本机 Ollama）后，本软件为 0 外连纯离线软件。\n\n"
+            "3. 非键盘记录器设计：\n"
+            "   - 全局热键使用 Python 标准库 ctypes 调用 Win32 WH_KEYBOARD_LL，\n"
+            "     仅判断你设定的触发键和 Esc，绝不记录、缓存或输出任何其他按键。\n\n"
+            "4. 本机密钥账号级物理隔离：\n"
+            "   - 你填写的 API Key 通过 Windows DPAPI（CurrentUser 当前用户作用域）加密，\n"
+            "     单独存放在你个人 Windows 账号目录下的独立保险箱，软件文件夹内零密钥残留。\n"
+            "   - 直接把整个软件文件夹打包/拷贝给别人使用时，绝对不会带上你的 API Key。\n\n"
+            f"本地数据目录：{DATA_DIR}\n"
+            f"账号独立密钥保险箱：{get_user_secrets_file()}\n"
+            f"本地模型目录：{self._cfg.model_dir}\n\n"
+            "开源维护：千面人生 / 千面工坊 (qianmianlife.com)\n"
+            "开源仓库：github.com/qianmianlife/qianmian-voice\n"
+        )
+        layout.addWidget(info, 1)
+
+        open_row = QHBoxLayout()
+        open_data_btn = QPushButton("打开本地 data 文件夹")
+        open_data_btn.clicked.connect(lambda: os.startfile(str(DATA_DIR)))
+        open_src_btn = QPushButton("打开全部源码目录（可随时自查）")
+        open_src_btn.clicked.connect(lambda: os.startfile(str(Path(__file__).resolve().parents[1])))
+        open_row.addWidget(open_data_btn)
+        open_row.addWidget(open_src_btn)
+        open_row.addStretch(1)
+        layout.addLayout(open_row)
+
+        self.tabs.addTab(tab, "安全与透明")
+
+    # ------------------------------------------------------------------
+    # Data binding & actions
+    # ------------------------------------------------------------------
+    def _populate_microphones(self) -> None:
+        current_data = self.mic_combo.currentData() if self.mic_combo.count() else self._cfg.audio_device_index
+        self.mic_combo.clear()
+        self.mic_combo.addItem("跟随 Windows 系统默认麦克风（推荐）", None)
+        for idx, name in list_input_devices():
+            self.mic_combo.addItem(name, idx)
+        for i in range(self.mic_combo.count()):
+            if self.mic_combo.itemData(i) == current_data:
+                self.mic_combo.setCurrentIndex(i)
+                break
+
+    def _load_values_into_ui(self) -> None:
+        cfg = self._cfg
+        self.custom_hotkey_edit.setText(cfg.hotkey)
+        matched_preset = False
+        for i in range(self.hotkey_combo.count()):
+            if self.hotkey_combo.itemData(i) == cfg.hotkey:
+                self.hotkey_combo.blockSignals(True)
+                self.hotkey_combo.setCurrentIndex(i)
+                self.hotkey_combo.blockSignals(False)
+                matched_preset = True
+                break
+        if not matched_preset:
+            self.hotkey_combo.blockSignals(True)
+            self.hotkey_combo.setCurrentIndex(-1)
+            self.hotkey_combo.blockSignals(False)
+
+        self.trigger_mode_combo.setCurrentIndex(0 if cfg.trigger_mode == "toggle" else 1)
+        self.chk_cmd_enabled.setChecked(cfg.command_mode_enabled)
+        self.chk_cmd_empty_gen.setChecked(cfg.command_allow_empty_generate)
+        self.cmd_hotkey_edit.setText(cfg.command_hotkey)
+        matched_cmd = False
+        for i in range(self.cmd_hotkey_combo.count()):
+            if self.cmd_hotkey_combo.itemData(i) == cfg.command_hotkey:
+                self.cmd_hotkey_combo.blockSignals(True)
+                self.cmd_hotkey_combo.setCurrentIndex(i)
+                self.cmd_hotkey_combo.blockSignals(False)
+                matched_cmd = True
+                break
+        if not matched_cmd:
+            self.cmd_hotkey_combo.blockSignals(True)
+            self.cmd_hotkey_combo.setCurrentIndex(-1)
+            self.cmd_hotkey_combo.blockSignals(False)
+        self._populate_microphones()
+
+        self.asr_provider_combo.blockSignals(True)
+        for i in range(self.asr_provider_combo.count()):
+            if self.asr_provider_combo.itemData(i) == cfg.asr_provider:
+                self.asr_provider_combo.setCurrentIndex(i)
+                break
+        self.asr_provider_combo.blockSignals(False)
+        self.asr_base_url_edit.setText(cfg.asr_base_url)
+        self.asr_model_edit.setText(cfg.asr_model)
+        self.asr_api_key_edit.setText(cfg.asr_api_key)
+        self.cloud_asr_panel.setVisible(cfg.asr_provider != "local_sensevoice")
+
+        for i in range(self.lang_combo.count()):
+            if self.lang_combo.itemData(i) == cfg.asr_language:
+                self.lang_combo.setCurrentIndex(i)
+                break
+        self.threads_spin.setValue(cfg.asr_num_threads)
+        self.chk_simplified.setChecked(cfg.convert_to_simplified)
+        self.chk_itn.setChecked(cfg.enable_chinese_itn)
+        self.chk_spacing.setChecked(cfg.enable_zh_en_spacing)
+        self.chk_hotwords.setChecked(cfg.enable_phoneme_hotwords)
+        self.chk_filler_clean.setChecked(cfg.enable_local_filler_cleanup)
+        self.hw_thresh_spin.setValue(cfg.hotword_threshold)
+        for i in range(self.punc_policy_combo.count()):
+            if self.punc_policy_combo.itemData(i) == cfg.strip_trailing_period:
+                self.punc_policy_combo.setCurrentIndex(i)
+                break
+        for i in range(self.input_method_combo.count()):
+            if self.input_method_combo.itemData(i) == cfg.input_method:
+                self.input_method_combo.setCurrentIndex(i)
+                break
+        self.chk_sounds.setChecked(cfg.play_sounds)
+        self.chk_pill.setChecked(cfg.floating_pill_enabled)
+        self.chk_restore_clip.setChecked(cfg.restore_clipboard)
+        self.chk_autostart.setChecked(self._is_autostart_fn())
+
+        # LLM tab
+        self.chk_llm_enabled.setChecked(cfg.llm_enabled)
+        self.provider_combo.blockSignals(True)
+        for i in range(self.provider_combo.count()):
+            if self.provider_combo.itemData(i) == cfg.llm_provider:
+                self.provider_combo.setCurrentIndex(i)
+                break
+        self.provider_combo.blockSignals(False)
+        self.base_url_edit.setText(cfg.llm_base_url)
+        self.model_edit.setText(cfg.llm_model)
+        self.api_key_edit.setText(cfg.llm_api_key)
+        for i in range(self.style_combo.count()):
+            if self.style_combo.itemData(i) == cfg.llm_style:
+                self.style_combo.setCurrentIndex(i)
+                break
+        self.chk_app_hint.setChecked(cfg.llm_app_context_hint)
+        self.custom_prompt_edit.setPlainText(cfg.llm_custom_prompt)
+
+        # Hotwords tab
+        if HOTWORDS_FILE.exists():
+            self.hotwords_edit.setPlainText(HOTWORDS_FILE.read_text(encoding="utf-8"))
+        if HOT_RULES_FILE.exists():
+            self.hot_rules_edit.setPlainText(HOT_RULES_FILE.read_text(encoding="utf-8"))
+
+        # History tab
+        self.chk_save_history.setChecked(cfg.save_history)
+        self._reload_history_list()
+
+    def _on_hotkey_preset_changed(self, idx: int) -> None:
+        code = self.hotkey_combo.itemData(idx)
+        if code:
+            self.custom_hotkey_edit.setText(str(code))
+
+    def _on_custom_hotkey_captured(self, spec: str) -> None:
+        self.custom_hotkey_edit.setText(spec)
+        self.hotkey_combo.blockSignals(True)
+        matched = False
+        for i in range(self.hotkey_combo.count()):
+            if self.hotkey_combo.itemData(i) == spec:
+                self.hotkey_combo.setCurrentIndex(i)
+                matched = True
+                break
+        if not matched:
+            self.hotkey_combo.setCurrentIndex(-1)
+        self.hotkey_combo.blockSignals(False)
+
+    def _on_cmd_hotkey_preset_changed(self, idx: int) -> None:
+        code = self.cmd_hotkey_combo.itemData(idx)
+        if code:
+            self.cmd_hotkey_edit.setText(str(code))
+
+    def _on_custom_cmd_hotkey_captured(self, spec: str) -> None:
+        self.cmd_hotkey_edit.setText(spec)
+        self.cmd_hotkey_combo.blockSignals(True)
+        matched = False
+        for i in range(self.cmd_hotkey_combo.count()):
+            if self.cmd_hotkey_combo.itemData(i) == spec:
+                self.cmd_hotkey_combo.setCurrentIndex(i)
+                matched = True
+                break
+        if not matched:
+            self.cmd_hotkey_combo.setCurrentIndex(-1)
+        self.cmd_hotkey_combo.blockSignals(False)
+
+    def _on_asr_provider_changed(self, idx: int) -> None:
+        provider = str(self.asr_provider_combo.itemData(idx) or "local_sensevoice")
+        is_cloud = provider != "local_sensevoice"
+        self.cloud_asr_panel.setVisible(is_cloud)
+        preset = ASR_PROVIDER_PRESETS.get(provider, {})
+        if provider not in ("custom", "local_sensevoice"):
+            self.asr_base_url_edit.setText(preset.get("base_url", ""))
+            self.asr_model_edit.setText(preset.get("model", ""))
+
+    def _on_provider_changed(self, idx: int) -> None:
+        provider = str(self.provider_combo.itemData(idx) or "custom")
+        preset = LLM_PROVIDER_PRESETS.get(provider, {})
+        if provider != "custom":
+            self.base_url_edit.setText(preset.get("base_url", ""))
+            self.model_edit.setText(preset.get("model", ""))
+
+    def _build_candidate_config(self) -> AppConfig:
+        return AppConfig(
+            hotkey=self.custom_hotkey_edit.text().strip().lower() or "both_alt",
+            trigger_mode=str(self.trigger_mode_combo.currentData() or "toggle"),
+            command_mode_enabled=self.chk_cmd_enabled.isChecked(),
+            command_hotkey=self.cmd_hotkey_edit.text().strip().lower() or "ctrl+alt",
+            command_allow_empty_generate=self.chk_cmd_empty_gen.isChecked(),
+            play_sounds=self.chk_sounds.isChecked(),
+            input_method=str(self.input_method_combo.currentData() or "clipboard"),
+            restore_clipboard=self.chk_restore_clip.isChecked(),
+            paste_delay_ms=self._cfg.paste_delay_ms,
+            tail_pad_ms=self._cfg.tail_pad_ms,
+            max_recording_sec=self._cfg.max_recording_sec,
+            asr_provider=str(self.asr_provider_combo.currentData() or "local_sensevoice"),
+            asr_base_url=self.asr_base_url_edit.text().strip(),
+            asr_model=self.asr_model_edit.text().strip(),
+            asr_api_key=self.asr_api_key_edit.text().strip(),
+            asr_timeout_sec=self._cfg.asr_timeout_sec,
+            asr_language=str(self.lang_combo.currentData() or "auto"),
+            asr_num_threads=int(self.threads_spin.value()),
+            audio_device_index=self.mic_combo.currentData(),
+            model_dir=self._cfg.model_dir,
+            convert_to_simplified=self.chk_simplified.isChecked(),
+            enable_chinese_itn=self.chk_itn.isChecked(),
+            enable_zh_en_spacing=self.chk_spacing.isChecked(),
+            enable_phoneme_hotwords=self.chk_hotwords.isChecked(),
+            enable_local_filler_cleanup=self.chk_filler_clean.isChecked(),
+            strip_trailing_period=str(self.punc_policy_combo.currentData() or "single"),
+            hotword_threshold=float(self.hw_thresh_spin.value()),
+            hotword_similar_threshold=max(0.50, float(self.hw_thresh_spin.value()) - 0.20),
+            llm_enabled=self.chk_llm_enabled.isChecked(),
+            llm_provider=str(self.provider_combo.currentData() or "custom"),
+            llm_base_url=self.base_url_edit.text().strip(),
+            llm_model=self.model_edit.text().strip(),
+            llm_api_key=self.api_key_edit.text().strip(),
+            llm_style=str(self.style_combo.currentData() or "natural"),
+            llm_custom_prompt=self.custom_prompt_edit.toPlainText().strip(),
+            llm_timeout_sec=self._cfg.llm_timeout_sec,
+            llm_app_context_hint=self.chk_app_hint.isChecked(),
+            save_history=self.chk_save_history.isChecked(),
+            max_history_items=self._cfg.max_history_items,
+            floating_pill_enabled=self.chk_pill.isChecked(),
+        )
+
+    def _run_llm_test(self) -> None:
+        candidate = self._build_candidate_config()
+        self.test_llm_btn.setEnabled(False)
+        self.test_status_label.setText("正在向你配置的接口发送测试句，请稍候...")
+
+        def _worker() -> None:
+            ok, msg = self._polisher.test_connection(candidate)
+            self.test_finished.emit(ok, msg)
+
+        threading.Thread(target=_worker, daemon=True, name="llm-test").start()
+
+    def _on_llm_test_result(self, ok: bool, msg: str) -> None:
+        self.test_llm_btn.setEnabled(True)
+        color = "#34D399" if ok else "#F87171"
+        self.test_status_label.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.test_status_label.setText(msg)
+
+    def _run_ollama_detect(self) -> None:
+        self.detect_ollama_btn.setEnabled(False)
+        self.test_status_label.setStyleSheet("color: #8E97AE; font-size: 12px;")
+        self.test_status_label.setText("正在探测本机 127.0.0.1:11434 Ollama 服务...")
+
+        def _worker() -> None:
+            models = detect_local_ollama_models()
+            self.ollama_detected.emit(models)
+
+        threading.Thread(target=_worker, daemon=True, name="ollama-detect").start()
+
+    def _on_ollama_detected(self, models: list) -> None:
+        self.detect_ollama_btn.setEnabled(True)
+        if not models:
+            self.test_status_label.setStyleSheet("color: #F87171; font-size: 12px;")
+            self.test_status_label.setText("未检测到运行中的本机 Ollama（127.0.0.1:11434）；如需离线 AI 整理可先安装 Ollama。")
+            return
+        for i in range(self.provider_combo.count()):
+            if self.provider_combo.itemData(i) == "ollama":
+                self.provider_combo.setCurrentIndex(i)
+                break
+        self.base_url_edit.setText("http://127.0.0.1:11434/v1")
+        self.model_edit.setText(str(models[0]))
+        self.api_key_edit.clear()
+        self.chk_llm_enabled.setChecked(True)
+        self.test_status_label.setStyleSheet("color: #34D399; font-size: 12px;")
+        self.test_status_label.setText(
+            f"检测到本机 Ollama 模型：{', '.join(str(m) for m in models[:5])}（已自动填入 {models[0]}，保存即生效 0 费用离线 AI 整理）"
+        )
+
+    def _reload_history_list(self) -> None:
+        self._history_entries = load_history()
+        self.history_list.clear()
+        for entry in self._history_entries:
+            mode = "AI整理" if entry.used_llm else "本地直出"
+            timing = f"ASR {entry.asr_ms}ms" + (f" + AI {entry.llm_ms}ms" if entry.used_llm else "")
+            preview = entry.final_text.replace("\n", " ")[:48]
+            item = QListWidgetItem(f"[{entry.timestamp[5:16]}] ({mode} · {timing})  {preview}")
+            self.history_list.addItem(item)
+        if self._history_entries:
+            self.history_list.setCurrentRow(0)
+        else:
+            self.hist_final_view.clear()
+            self.hist_raw_view.clear()
+
+    def _on_history_selected(self, row: int) -> None:
+        if 0 <= row < len(self._history_entries):
+            e = self._history_entries[row]
+            self.hist_final_view.setPlainText(e.final_text)
+            raw_display = e.raw_text
+            if e.hotword_hits:
+                raw_display += f"\n\n[命中热词] {', '.join(e.hotword_hits)}"
+            self.hist_raw_view.setPlainText(raw_display)
+
+    def _clear_history_clicked(self) -> None:
+        reply = QMessageBox.question(self, "清空记录", "确认清空所有本地语音历史记录吗？")
+        if reply == QMessageBox.StandardButton.Yes:
+            clear_history()
+            self._reload_history_list()
+
+    def _copy_text(self, text: str) -> None:
+        if text:
+            QGuiApplication.clipboard().setText(text)
+
+    def _save_and_close(self) -> None:
+        new_cfg = self._build_candidate_config()
+        hotwords = self.hotwords_edit.toPlainText()
+        hot_rules = self.hot_rules_edit.toPlainText()
+        autostart = self.chk_autostart.isChecked()
+        try:
+            self._on_save(new_cfg, hotwords, hot_rules, autostart)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", f"未能保存设置：{exc}")
+            return
+        self.accept()

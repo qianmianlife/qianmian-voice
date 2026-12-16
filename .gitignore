@@ -1,0 +1,33 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local user data, DPAPI config, dictation history, personal hotwords & logs (NEVER commit)
+data/
+*.log
+
+# Downloaded ONNX ASR model weights (~230 MB; fetch via `python scripts/download_model.py`)
+models/
+
+# Environment & IDE files
+.env
+.env.*
+.vscode/
+.idea/
+*.lnk
+.DS_Store
+Thumbs.db

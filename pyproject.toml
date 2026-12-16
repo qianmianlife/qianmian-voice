@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qianmian-voice"
+version = "1.3.0"
+description = "Zero-backdoor, offline-first Chinese/English AI voice dictation & voice-command rewriter for Windows."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [
+  { name = "QianmianLife (千面人生 / 千面工坊)" },
+]
+keywords = [
+  "voice-typing",
+  "speech-to-text",
+  "offline-asr",
+  "sensevoice",
+  "sherpa-onnx",
+  "windows",
+  "chinese-asr",
+  "typeless-alternative",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Win32 (MS Windows)",
+  "Intended Audience :: Developers",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+  "Topic :: Utilities",
+]
+dependencies = [
+  "sherpa-onnx>=2.0.0",
+  "sounddevice>=0.5.0",
+  "numpy>=2.0.0",
+  "PySide6>=6.8.0",
+  "httpx>=0.27.0",
+  "pypinyin>=0.53.0",
+  "rapidfuzz>=3.9.0",
+  "opencc-python-reimplemented>=0.1.7",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.scripts]
+qianmian-voice = "voice_typist.app:run_app"
+
+[project.urls]
+Homepage = "https://github.com/qianmianlife/qianmian-voice"
+Repository = "https://github.com/qianmianlife/qianmian-voice"
+Issues = "https://github.com/qianmianlife/qianmian-voice/issues"
+Organization = "https://qianmianlife.com"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"voice_typist.chinese_core.chinese_itn" = ["resources/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

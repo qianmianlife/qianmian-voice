@@ -6,6 +6,7 @@ import ctypes
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -27,6 +28,7 @@ from .config import (
     PROJECT_ROOT,
     append_history,
     ensure_data_files,
+    get_learned_llm_terms,
     load_config,
     load_history,
     now_iso_local,
@@ -51,6 +53,15 @@ from .win_injector import (
 logger = logging.getLogger("voice_typist.app")
 
 _STARTUP_VBS_NAME = "VoiceTypist_AutoStart.vbs"
+
+
+def should_polish_transcript(raw_text: str, *, llm_ready: bool, min_chars: int) -> bool:
+    if not llm_ready:
+        return False
+    if min_chars <= 0:
+        return True
+    cleaned = ChineseTextPipeline.strip_sensevoice_tags(raw_text)
+    return len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", cleaned)) > min_chars
 
 
 def _startup_vbs_path() -> Path:
@@ -457,7 +468,7 @@ class VoiceTypistApp:
                         cfg_snapshot,
                         selected_text=captured_selection,
                         similar_hotwords=zh_inst.similar_hotwords,
-                        all_hotwords=self.text_pipeline.get_all_hotword_terms(),
+                        all_hotwords=get_learned_llm_terms() + self.text_pipeline.get_all_hotword_terms(),
                         app_category=app_category,
                     )
                     if not rw_res.used_llm or not rw_res.text:
@@ -510,7 +521,9 @@ class VoiceTypistApp:
                 # ----------------------------------------------------------
                 # Branch B: Normal Dictation
                 # ----------------------------------------------------------
-                will_use_llm = cfg_snapshot.is_llm_ready()
+                will_use_llm = should_polish_transcript(
+                    asr_res.text, llm_ready=cfg_snapshot.is_llm_ready(), min_chars=cfg_snapshot.llm_min_chars,
+                )
                 zh_res = self.text_pipeline.process(asr_res.text, for_llm=will_use_llm)
                 local_text = zh_res.text
                 if not local_text:
@@ -528,7 +541,7 @@ class VoiceTypistApp:
                         local_text,
                         cfg_snapshot,
                         similar_hotwords=zh_res.similar_hotwords,
-                        all_hotwords=self.text_pipeline.get_all_hotword_terms(),
+                        all_hotwords=get_learned_llm_terms() + self.text_pipeline.get_all_hotword_terms(),
                         app_category=app_category,
                     )
                     llm_ms = pol_res.elapsed_ms

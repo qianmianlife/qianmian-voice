@@ -4,15 +4,21 @@ import ctypes
 import json
 import pytest
 
+from voice_typist.app import should_polish_transcript
 from voice_typist.config import (
     AppConfig,
     HistoryEntry,
     append_history,
+    clear_learned_terms,
+    extract_corrected_terms,
+    get_learned_llm_terms,
     load_config,
     load_history,
     protect_secret,
+    record_manual_correction,
     save_config,
     unprotect_secret,
+    update_history_final_text,
 )
 
 
@@ -89,6 +95,46 @@ def test_history_append_and_cap(tmp_path):
     assert len(entries) == 3
     assert entries[0].final_text == "final-4"
     assert entries[2].final_text == "final-2"
+
+
+def test_update_history_final_text(tmp_path):
+    path = tmp_path / "history.json"
+    entry = HistoryEntry("now", "raw", "old", 20, 0, False)
+    append_history(entry, history_path=path)
+    assert update_history_final_text(0, "new", history_path=path)
+    assert not path.with_suffix(".json.tmp").exists()
+    for index in (-1, 1):
+        assert not update_history_final_text(index, "invalid", history_path=path)
+    assert load_history(path) == [HistoryEntry("now", "raw", "new", 20, 0, False)]
+
+
+def test_extract_corrected_terms():
+    assert extract_corrected_terms("保证不了一次性", "保证不了一致性") == ["一致性"]
+    assert extract_corrected_terms("不够丰富，风境", "不够丰富，分镜") == ["分镜"]
+    assert extract_corrected_terms("用CODX", "用Codex") == ["Codex"]
+    assert extract_corrected_terms("第1", "第2") == []
+    assert extract_corrected_terms("相同", "相同") == []
+
+
+def test_learned_terms(tmp_path):
+    path = tmp_path / "counts.json"
+    for term in ("Codex", "分镜"):
+        assert record_manual_correction("", term, path=path) == ([(term, 1)], [])
+        assert term not in get_learned_llm_terms(path=path)
+        assert record_manual_correction("", term, path=path) == ([(term, 2)], [term])
+    assert record_manual_correction("", "分镜", path=path) == ([("分镜", 3)], [])
+    assert get_learned_llm_terms(path=path) == ["分镜", "Codex"]
+    clear_learned_terms(path=path)
+    assert not path.exists()
+    assert get_learned_llm_terms(path=path) == []
+
+
+def test_should_polish_transcript():
+    assert not should_polish_transcript("<|zh|>好的。", llm_ready=True, min_chars=6)
+    assert not should_polish_transcript("<|zh|>好的，AB12。", llm_ready=True, min_chars=6)
+    assert should_polish_transcript("好的，AB123。", llm_ready=True, min_chars=6)
+    assert should_polish_transcript("好", llm_ready=True, min_chars=0)
+    assert not should_polish_transcript("好的，AB123。", llm_ready=False, min_chars=0)
 
 
 def test_load_config_missing_file_preserves_existing_vault(tmp_path):

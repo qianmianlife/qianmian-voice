@@ -7,10 +7,12 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+import difflib
 import json
 import logging
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from . import APP_NAME
@@ -26,6 +28,7 @@ CONFIG_FILE = DATA_DIR / "config.json"
 HOTWORDS_FILE = DATA_DIR / "hotwords.txt"
 HOT_RULES_FILE = DATA_DIR / "hot_rules.txt"
 HISTORY_FILE = DATA_DIR / "history.json"
+CORRECTIONS_FILE = DATA_DIR / "correction_counts.json"
 
 
 # ---------------------------------------------------------------------------
@@ -160,26 +163,28 @@ COMMAND_HOTKEY_PRESETS: list[tuple[str, str]] = [
 
 DEFAULT_HOTWORDS_TEXT = """# 千面声匣专属热词库（源自 CapsWriter 拼音音素纠错引擎）
 # 用法说明：
-# 1. 直接写目标词（自动按中文拼音/英文音素进行模糊纠错）：例如 千面人生
-# 2. 用 | 添加易误识的别名（强烈推荐）：例如 GitHub | 电话不 | 吉哈布
+# 1. 直接写目标词（自动按中文拼音/英文音素匹配，同时会传给 AI 整理作上下文提示）：例如 千面人生
+# 2. 用 | 添加低冲突易误识别名（请勿用“前面/怎么来”等高频日常词当别名，避免误替换）：例如 GitHub | 吉哈布
 # 3. 用 ~~~ 指定上下文黑名单（附近出现这些词时不替换）：例如 声匣 ~~~ 鲜虾 | 龙虾
 
-GitHub | 电话不 | 吉哈布 | 给哈布
+GitHub | 吉哈布 | 给哈布
 Typeless | Tabbles | 泰普莱斯 | 泰普里斯
 语音输入法 | 语音书法
-千面人生 | 千面
-千面声匣 | 声匣 | 生匣 ~~~ 龙虾 | 鲜虾
-算力 | 算利
+千面人生
+千面工坊
+千面声匣 | 生匣 ~~~ 龙虾 | 鲜虾
+Codex
 Antigravity | 反重力
 CapsWriter | 凯普斯
 SenseVoice | 圣斯语音
-token | 托肯 | 头肯 | 偷肯
-prompt | 普朗普特
-Cursor | 克瑟
 Claude | 克劳德
-Gemini | 杰米尼 | 专门来 | 专门奶 | 怎么奶 | 泽米尼 | 哲米尼 ~~~ 看你 | 找你 | 找我 | 一趟 | 接你 | 送你
+Gemini | 杰米尼 | 泽米尼 | 哲米尼
 DeepSeek | 深度求索
 OpenAI
+token | 托肯 | 头肯
+prompt | 普朗普特
+Cursor | 克瑟
+算力 | 算利
 Python
 FastAPI
 Next.js
@@ -355,6 +360,7 @@ class AppConfig:
 
     # Optional AI Oral-to-Written Polisher (user BYOK)
     llm_enabled: bool = False           # Off by default so everyday Alt dictation stays 0.15s instant; Ctrl+Alt command mode still uses credentials!
+    llm_min_chars: int = 6  # Skip LLM polish when alnum/CJK char count <= this; 0 = always polish
     llm_provider: str = "deepseek"
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_model: str = "deepseek-chat"
@@ -692,19 +698,102 @@ def append_history(
     entries = load_history(history_path)
     entries.insert(0, entry)
     entries = entries[: max(1, max_items)]
-    history_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = history_path.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps([asdict(e) for e in entries], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    tmp_path.replace(history_path)
+    _write_json_atomic(history_path, [asdict(e) for e in entries])
     return entries
+
+
+def _write_json_atomic(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.replace(path)
+
+
+def update_history_final_text(index: int, new_text: str, *, history_path: Path = HISTORY_FILE) -> bool:
+    entries = load_history(history_path)
+    if not 0 <= index < len(entries):
+        return False
+    entries[index].final_text = new_text
+    _write_json_atomic(history_path, [asdict(e) for e in entries])
+    return True
 
 
 def clear_history(history_path: Path = HISTORY_FILE) -> None:
     if history_path.exists():
         history_path.write_text("[]", encoding="utf-8")
+
+
+def extract_corrected_terms(original: str, corrected: str) -> list[str]:
+    ascii_pair = re.compile(r"[A-Za-z0-9]{2}")
+    edges = re.compile(r"^[^\u4e00-\u9fffA-Za-z0-9._+-]+|[^\u4e00-\u9fffA-Za-z0-9._+-]+$")
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    terms = []
+    for tag, i1, i2, s, e in difflib.SequenceMatcher(None, original, corrected).get_opcodes():
+        if tag not in ("replace", "insert"):
+            continue
+        while s > 0 and ascii_pair.match(corrected, s - 1):
+            s -= 1
+        while e < len(corrected) and ascii_pair.match(corrected, e - 1):
+            e += 1
+        term = edges.sub("", corrected[s:e])
+        if cjk.fullmatch(term):
+            s = corrected.index(term, s, e)
+            e = s + 1
+            if s > 0 and cjk.match(corrected, s - 1):
+                s -= 1
+            if cjk.match(corrected, e):
+                e += 1
+            term = corrected[s:e]
+        if not 2 <= len(term) <= 16 or term.isdigit() or re.search(r"\s", term):
+            continue
+        if term != edges.sub("", original[i1:i2]) and term not in terms:
+            terms.append(term)
+    return terms
+
+
+def _load_correction_counts(path: Path) -> dict[str, int]:
+    try:
+        counts = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    if not isinstance(counts, dict):
+        return {}
+    return {k: int(v) for k, v in counts.items()}
+
+
+def record_manual_correction(
+    original: str, corrected: str, *, min_count: int = 2, max_terms: int = 500,
+    path: Path = CORRECTIONS_FILE,
+) -> tuple[list[tuple[str, int]], list[str]]:
+    terms = extract_corrected_terms(original, corrected)
+    if not terms:
+        return [], []
+    counts = _load_correction_counts(path)
+    updated = []
+    newly_promoted = []
+    for term in terms:
+        prev = counts.get(term, 0)
+        counts[term] = prev + 1
+        updated.append((term, counts[term]))
+        if prev < min_count <= counts[term]:
+            newly_promoted.append(term)
+    if len(counts) > max_terms:
+        ranked = sorted(counts, key=lambda k: (-counts[k], k))
+        counts = {k: counts[k] for k in ranked[:max_terms]}
+    _write_json_atomic(path, counts)
+    return updated, newly_promoted
+
+
+def get_learned_llm_terms(
+    *, min_count: int = 2, limit: int = 40, path: Path = CORRECTIONS_FILE,
+) -> list[str]:
+    counts = _load_correction_counts(path)
+    terms = (k for k, v in counts.items() if v >= min_count)
+    return sorted(terms, key=lambda k: (-counts[k], k))[:limit]
+
+
+def clear_learned_terms(*, path: Path = CORRECTIONS_FILE) -> None:
+    path.unlink(missing_ok=True)
 
 
 def now_iso_local() -> str:

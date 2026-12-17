@@ -14,8 +14,8 @@ def test_phoneme_hotwords_and_aliases():
     assert count >= 15
     pipe.update_rules(DEFAULT_HOT_RULES_TEXT)
 
-    # Real misrecognitions from the user's own speech!
-    res1 = pipe.process("电话不上面有现成的吗？")
+    # Real low-conflict misrecognitions
+    res1 = pipe.process("吉哈布上面有现成的吗？")
     assert "GitHub" in res1.text
 
     res2 = pipe.process("生匣模块是不是有一个语音书法转文字的？")
@@ -25,13 +25,13 @@ def test_phoneme_hotwords_and_aliases():
     res3 = pipe.process("参考Tabbles做一个类似的软件")
     assert "Typeless" in res3.text
 
-    # Gemini real misrecognitions ("专门来" / "专门奶") + normal phrase blacklist protection
-    res4 = pipe.process("我们不是有个专门来的API吗")
+    # Low-conflict Gemini aliases succeed while everyday phrases are never hijacked
+    res4 = pipe.process("我们不是有个泽米尼的API吗")
     assert "Gemini" in res4.text
-    res5 = pipe.process("专门奶又识别错了")
+    res5 = pipe.process("哲米尼又识别错了")
     assert "Gemini" in res5.text
-    res6 = pipe.process("我明天专门来看你")
-    assert "专门来" in res6.text
+    res6 = pipe.process("目前这个名字是怎么来的？")
+    assert "怎么来" in res6.text
     assert "Gemini" not in res6.text
 
 

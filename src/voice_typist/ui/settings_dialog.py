@@ -44,8 +44,12 @@ from ..config import (
     POLISH_STYLES,
     HistoryEntry,
     clear_history,
+    clear_learned_terms,
+    get_learned_llm_terms,
     get_user_secrets_file,
     load_history,
+    record_manual_correction,
+    update_history_final_text,
 )
 from ..llm_polisher import LlmPolisher, detect_local_ollama_models
 from ..win_hotkey import vk_to_friendly_name
@@ -213,7 +217,7 @@ class QuickHotwordDialog(QDialog):
         self.correct_edit = QLineEdit()
         self.correct_edit.setPlaceholderText("例如：GitHub 或 人工智能")
         self.wrong_edit = QLineEdit()
-        self.wrong_edit.setPlaceholderText("例如：电话不 | 吉哈布（留空则自动按拼音模糊匹配）")
+        self.wrong_edit.setPlaceholderText("例如：吉哈布 | 给哈布（勿用高频日常词，留空则自动拼音匹配）")
         form.addRow("正确写法：", self.correct_edit)
         form.addRow("易错别名：", self.wrong_edit)
         layout.addLayout(form)
@@ -485,6 +489,15 @@ class SettingsDialog(QDialog):
         self.chk_llm_enabled = QCheckBox("开启普通 Alt 听写自动 AI 润色（关闭时 0.15s 极速直出；不影响 Ctrl+Alt 选中改写）")
         layout.addWidget(self.chk_llm_enabled)
 
+        min_row = QHBoxLayout()
+        min_row.addWidget(QLabel("短句直出阈值："))
+        self.llm_min_chars_spin = QSpinBox()
+        self.llm_min_chars_spin.setRange(0, 30)
+        self.llm_min_chars_spin.setSuffix(" 字以内本地 0.15s 直出（0 = 全部润色）")
+        min_row.addWidget(self.llm_min_chars_spin)
+        min_row.addStretch(1)
+        layout.addLayout(min_row)
+
         api_box = QGroupBox("接口配置（OpenAI 兼容，自填 Key，完全独立）")
         form = QFormLayout(api_box)
         form.setSpacing(9)
@@ -561,8 +574,8 @@ class SettingsDialog(QDialog):
         layout.setSpacing(8)
 
         hint = QLabel(
-            "拼音音素热词（源自 CapsWriter）：每行一个词；可用 | 补充常见误识别名（如 GitHub | 电话不），"
-            "用 ~~~ 指定上下文黑名单。保存后立即热重载，离线直出和 AI 整理同时受益！"
+            "拼音音素热词（源自 CapsWriter）：每行一个词；可用 | 补充低冲突易误识别名（如 GitHub | 吉哈布，勿用日常高频词以免误杀），"
+            "用 ~~~ 指定上下文黑名单。关闭强制拼音替换时，前 30 个主词仍会传给 AI 整理作上下文纠错参考。"
         )
         hint.setObjectName("mutedHint")
         hint.setWordWrap(True)
@@ -594,9 +607,12 @@ class SettingsDialog(QDialog):
         top.addWidget(self.chk_save_history, 1)
         refresh_btn = QPushButton("刷新")
         refresh_btn.clicked.connect(self._reload_history_list)
+        clear_learned_btn = QPushButton("重置学习词")
+        clear_learned_btn.clicked.connect(self._clear_learned_clicked)
         clear_btn = QPushButton("清空记录")
         clear_btn.clicked.connect(self._clear_history_clicked)
         top.addWidget(refresh_btn)
+        top.addWidget(clear_learned_btn)
         top.addWidget(clear_btn)
         layout.addLayout(top)
 
@@ -604,28 +620,36 @@ class SettingsDialog(QDialog):
         self.history_list.currentRowChanged.connect(self._on_history_selected)
         layout.addWidget(self.history_list, 2)
 
-        detail_box = QGroupBox("详情对比")
+        detail_box = QGroupBox("详情对比与手动纠错学习")
         d_layout = QVBoxLayout(detail_box)
         self.hist_final_view = QPlainTextEdit()
-        self.hist_final_view.setReadOnly(True)
         self.hist_final_view.setMaximumHeight(85)
         self.hist_raw_view = QPlainTextEdit()
         self.hist_raw_view.setReadOnly(True)
         self.hist_raw_view.setMaximumHeight(65)
-        d_layout.addWidget(QLabel("最终上屏文本："))
+        d_layout.addWidget(QLabel("最终上屏文本（可直接改错字后点「保存纠正并学习」，满 2 次按频次优先喂给 AI）："))
         d_layout.addWidget(self.hist_final_view)
         d_layout.addWidget(QLabel("本地识别原话："))
         d_layout.addWidget(self.hist_raw_view)
 
         copy_row = QHBoxLayout()
+        self.save_correction_btn = QPushButton("保存纠正并学习")
+        self.save_correction_btn.setObjectName("primaryBtn")
+        self.save_correction_btn.clicked.connect(self._save_history_correction)
         copy_final_btn = QPushButton("复制最终文本")
         copy_final_btn.clicked.connect(lambda: self._copy_text(self.hist_final_view.toPlainText()))
         copy_raw_btn = QPushButton("复制识别原话")
         copy_raw_btn.clicked.connect(lambda: self._copy_text(self.hist_raw_view.toPlainText()))
+        copy_row.addWidget(self.save_correction_btn)
         copy_row.addWidget(copy_final_btn)
         copy_row.addWidget(copy_raw_btn)
         copy_row.addStretch(1)
         d_layout.addLayout(copy_row)
+
+        self.learn_status_label = QLabel("")
+        self.learn_status_label.setObjectName("mutedHint")
+        self.learn_status_label.setWordWrap(True)
+        d_layout.addWidget(self.learn_status_label)
         layout.addWidget(detail_box, 1)
 
         self._history_entries: list[HistoryEntry] = []
@@ -763,6 +787,7 @@ class SettingsDialog(QDialog):
 
         # LLM tab
         self.chk_llm_enabled.setChecked(cfg.llm_enabled)
+        self.llm_min_chars_spin.setValue(max(0, int(cfg.llm_min_chars)))
         self.provider_combo.blockSignals(True)
         for i in range(self.provider_combo.count()):
             if self.provider_combo.itemData(i) == cfg.llm_provider:
@@ -872,6 +897,7 @@ class SettingsDialog(QDialog):
             hotword_threshold=float(self.hw_thresh_spin.value()),
             hotword_similar_threshold=max(0.50, float(self.hw_thresh_spin.value()) - 0.20),
             llm_enabled=self.chk_llm_enabled.isChecked(),
+            llm_min_chars=int(self.llm_min_chars_spin.value()),
             llm_provider=str(self.provider_combo.currentData() or "custom"),
             llm_base_url=self.base_url_edit.text().strip(),
             llm_model=self.model_edit.text().strip(),
@@ -946,6 +972,52 @@ class SettingsDialog(QDialog):
         else:
             self.hist_final_view.clear()
             self.hist_raw_view.clear()
+        self._refresh_learn_status()
+
+    def _refresh_learn_status(self, message: str = "") -> None:
+        if message:
+            self.learn_status_label.setText(message)
+            return
+        learned = get_learned_llm_terms()
+        sample = f"（如：{'、'.join(learned[:5])}）" if learned else ""
+        self.learn_status_label.setText(
+            f"已收录 AI 高频词：{len(learned)} 个{sample} · 仅按频次喂给 AI 语义参考，不做硬替换。"
+        )
+
+    def _save_history_correction(self) -> None:
+        row = self.history_list.currentRow()
+        if not (0 <= row < len(self._history_entries)):
+            self._refresh_learn_status("请先在上方列表选中一条记录。")
+            return
+        entry = self._history_entries[row]
+        old_text = entry.final_text
+        new_text = self.hist_final_view.toPlainText().strip()
+        if not new_text or new_text == old_text.strip():
+            self._refresh_learn_status("未检测到文本改动。")
+            return
+        if not update_history_final_text(row, new_text):
+            self._refresh_learn_status("记录已变化，请先点击「刷新」后再试。")
+            return
+        entry.final_text = new_text
+        mode = "AI整理" if entry.used_llm else "本地直出"
+        timing = f"ASR {entry.asr_ms}ms" + (f" + AI {entry.llm_ms}ms" if entry.used_llm else "")
+        item = self.history_list.item(row)
+        if item is not None:
+            item.setText(f"[{entry.timestamp[5:16]}] ({mode} · {timing})  {new_text.replace(chr(10), ' ')[:48]}")
+        updated, promoted = record_manual_correction(old_text, new_text)
+        if promoted:
+            self._refresh_learn_status(f"已保存并收录至 AI 高频词表：{'、'.join(promoted)}（下次 AI 整理自动优先参考）。")
+        elif updated:
+            parts = "、".join(f"{t} ({c} 次)" if c >= 2 else f"{t} ({c}/2)" for t, c in updated[:4])
+            self._refresh_learn_status(f"已保存纠正并计数：{parts}（满 2 次按频次优先进入 AI 词表）。")
+        else:
+            self._refresh_learn_status("已保存修改后的文本（本次未提取到 2~16 字独立目标词）。")
+
+    def _clear_learned_clicked(self) -> None:
+        reply = QMessageBox.question(self, "重置学习词", "确认清空所有手动纠正计数与已学习 AI 高频词吗？")
+        if reply == QMessageBox.StandardButton.Yes:
+            clear_learned_terms()
+            self._refresh_learn_status("已清空学习词计数。")
 
     def _on_history_selected(self, row: int) -> None:
         if 0 <= row < len(self._history_entries):

@@ -110,6 +110,8 @@ def test_hotkey_module_does_not_log_keystrokes():
 
 def test_pyside6_ui_offscreen_smoke():
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
     from PySide6.QtWidgets import QApplication
     from voice_typist.config import AppConfig
     from voice_typist.ui.floating_pill import FloatingPillWidget
@@ -142,6 +144,17 @@ def test_pyside6_ui_offscreen_smoke():
     assert not dlg.backup_api_box.isHidden()
     dlg.apply_btn.click()
     assert "已保存并立即生效" in dlg.status_hint.text()
+    idx_before = dlg.provider_combo.currentIndex()
+    val_before = dlg.llm_min_chars_spin.value()
+    wheel = QWheelEvent(
+        QPointF(4, 4), QPointF(4, 4), QPoint(0, 0), QPoint(0, 120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    QApplication.sendEvent(dlg.provider_combo, wheel)
+    assert not wheel.isAccepted()
+    QApplication.sendEvent(dlg.llm_min_chars_spin, wheel)
+    assert dlg.provider_combo.currentIndex() == idx_before
+    assert dlg.llm_min_chars_spin.value() == val_before
     dlg.close()
 
     qhw = QuickHotwordDialog()
@@ -149,6 +162,13 @@ def test_pyside6_ui_offscreen_smoke():
     qhw.wrong_edit.setText("电话不 | 吉哈布")
     assert qhw.build_hotword_line() == "GitHub | 电话不 | 吉哈布"
     qhw.close()
+    pill._fade_anim.stop()
+    pill._anim_timer.stop()
+    pill.close()
+    dlg.deleteLater()
+    qhw.deleteLater()
+    pill.deleteLater()
+    app.processEvents()
     assert app is not None
 
 

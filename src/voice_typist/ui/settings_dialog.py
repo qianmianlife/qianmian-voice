@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 from typing import Callable
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -303,6 +303,10 @@ class SettingsDialog(QDialog):
         self._build_hotwords_tab()
         self._build_history_tab()
         self._build_security_tab()
+        for cls in (QComboBox, QSpinBox, QDoubleSpinBox):
+            for widget in self.findChildren(cls):
+                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                widget.installEventFilter(self)
 
         # Bottom action bar
         btn_row = QHBoxLayout()
@@ -816,6 +820,12 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------------
     # Data binding & actions
     # ------------------------------------------------------------------
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Wheel and isinstance(obj, (QComboBox, QSpinBox, QDoubleSpinBox)):
+            event.ignore()
+            return True
+        return super().eventFilter(obj, event)
+
     def _populate_microphones(self) -> None:
         current_data = self.mic_combo.currentData() if self.mic_combo.count() else self._cfg.audio_device_index
         self.mic_combo.clear()

@@ -147,6 +147,7 @@ class VoiceTypistApp:
         self._state_lock = threading.Lock()
         self._busy_processing = False
         self._starting_command = False
+        self._last_busy_hint_at = 0.0
         self._session_mode = "dictate"  # dictate | command
         self._captured_selection = ""
         self._active_app_category: str | None = None
@@ -315,15 +316,27 @@ class VoiceTypistApp:
             if self.recorder.is_recording:
                 self._stop_and_process()
 
+    def _notify_busy(self) -> None:
+        now = time.monotonic()
+        if now - self._last_busy_hint_at < 0.6:
+            return
+        self._last_busy_hint_at = now
+        if self.cfg.play_sounds:
+            play_chime("cancel")
+        self._emit_pill("polishing", "上一句还在处理中，请稍候...", "", 1600)
+
     def _start_command_recording(self) -> None:
         if not self.cfg.command_mode_enabled:
             self.hotkey_listener.sync_recording_state(False)
             return
         with self._state_lock:
-            if self._busy_processing or self._starting_command:
-                self.hotkey_listener.sync_recording_state(False)
-                return
-            self._starting_command = True
+            busy = self._busy_processing or self._starting_command
+            if not busy:
+                self._starting_command = True
+        if busy:
+            self.hotkey_listener.sync_recording_state(False)
+            self._notify_busy()
+            return
 
         if not self.cfg.has_llm_credentials():
             with self._state_lock:
@@ -392,9 +405,11 @@ class VoiceTypistApp:
 
     def _start_recording(self) -> None:
         with self._state_lock:
-            if self._busy_processing or self._starting_command:
-                self.hotkey_listener.sync_recording_state(False)
-                return
+            busy = self._busy_processing or self._starting_command
+        if busy:
+            self.hotkey_listener.sync_recording_state(False)
+            self._notify_busy()
+            return
         try:
             self._session_mode = "dictate"
             self._captured_selection = ""

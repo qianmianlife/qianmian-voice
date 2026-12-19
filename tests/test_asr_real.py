@@ -13,6 +13,7 @@ from voice_typist.asr_engine import (
     SAMPLE_RATE,
     decode_wav_bytes_to_float32,
     encode_float32_to_wav_bytes,
+    extract_active_speech,
     normalize_quiet_speech,
     split_audio_for_sensevoice,
     trim_silence,
@@ -35,6 +36,20 @@ def _read_wav_float32(path: Path) -> tuple[np.ndarray, int]:
 def test_silence_rejection_and_long_audio_chunker():
     silence = np.zeros(SAMPLE_RATE * 2, dtype=np.float32)
     assert trim_silence(silence).size == 0
+    assert extract_active_speech(silence).size == 0
+
+    # Faint noise floor & single 10ms key click must be rejected
+    rng_n = np.random.default_rng(7)
+    hiss = rng_n.normal(0, 0.0008, SAMPLE_RATE * 2).astype(np.float32)
+    assert extract_active_speech(hiss).size == 0
+    click = np.zeros(SAMPLE_RATE * 2, dtype=np.float32)
+    click[1000:1160] = 0.05
+    assert extract_active_speech(click).size == 0
+
+    # 6s silence + 0.4s quiet speech (overall RMS ~0.0012 < 0.0025) MUST be kept
+    delayed = np.zeros(int(SAMPLE_RATE * 6.4), dtype=np.float32)
+    delayed[SAMPLE_RATE * 6 :] = 0.005
+    assert extract_active_speech(delayed).size >= int(SAMPLE_RATE * 0.4)
 
     # Simulate a 55-second recording with quiet pauses at 20s and 42s
     rng = np.random.default_rng(42)

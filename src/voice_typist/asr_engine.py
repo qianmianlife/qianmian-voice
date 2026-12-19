@@ -64,6 +64,25 @@ def trim_silence(
     return samples[start_idx:end_idx]
 
 
+def extract_active_speech(samples: np.ndarray, *, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
+    """Trim silence and validate active-frame speech so leading pauses never drop quiet utterances."""
+    wav = np.asarray(samples, dtype=np.float32)
+    if wav.ndim > 1:
+        wav = wav[:, 0]
+    min_samples = int(MIN_AUDIO_SEC * sample_rate)
+    if wav.size < min_samples:
+        return np.empty(0, dtype=np.float32)
+    frame_len = max(1, int(sample_rate * 0.02))
+    num_frames = wav.size // frame_len
+    if num_frames <= 0:
+        return np.empty(0, dtype=np.float32)
+    frame_rms = np.sqrt(np.mean(wav[: num_frames * frame_len].reshape(num_frames, frame_len) ** 2, axis=1))
+    if int(np.count_nonzero(frame_rms >= SILENCE_RMS_THRESHOLD)) < 3:
+        return np.empty(0, dtype=np.float32)
+    trimmed = trim_silence(wav, sample_rate=sample_rate, threshold=SILENCE_RMS_THRESHOLD)
+    return trimmed if trimmed.size >= min_samples else np.empty(0, dtype=np.float32)
+
+
 def normalize_quiet_speech(
     samples: np.ndarray,
     *,
@@ -201,20 +220,9 @@ class LocalSenseVoiceEngine:
         if samples is None or samples.size == 0:
             return AsrResult(text="", elapsed_ms=0, duration_sec=0.0)
 
-        wav = np.asarray(samples, dtype=np.float32)
-        if wav.ndim > 1:
-            wav = wav[:, 0]
-
-        duration_sec = float(wav.size) / float(sample_rate)
-        if duration_sec < MIN_AUDIO_SEC:
-            return AsrResult(text="", elapsed_ms=0, duration_sec=duration_sec)
-
-        overall_rms = float(np.sqrt(np.mean(wav * wav)))
-        if overall_rms < SILENCE_RMS_THRESHOLD:
-            return AsrResult(text="", elapsed_ms=0, duration_sec=duration_sec)
-
-        trimmed = trim_silence(wav, sample_rate=sample_rate)
-        if trimmed.size < int(MIN_AUDIO_SEC * sample_rate):
+        duration_sec = float(np.asarray(samples).shape[0]) / float(sample_rate)
+        trimmed = extract_active_speech(samples, sample_rate=sample_rate)
+        if trimmed.size == 0:
             return AsrResult(text="", elapsed_ms=0, duration_sec=duration_sec)
 
         normalized = normalize_quiet_speech(trimmed)
@@ -296,18 +304,9 @@ class CloudAsrEngine:
         """Transcribe via configured OpenAI-compatible cloud ASR; returns None on error for local fallback."""
         if not cfg.is_cloud_asr_ready():
             return None
-        wav = np.asarray(samples, dtype=np.float32)
-        if wav.ndim > 1:
-            wav = wav[:, 0]
-        duration_sec = float(wav.size) / float(sample_rate)
-        if duration_sec < MIN_AUDIO_SEC:
-            return AsrResult(text="", elapsed_ms=0, duration_sec=duration_sec)
-        overall_rms = float(np.sqrt(np.mean(wav * wav)))
-        if overall_rms < SILENCE_RMS_THRESHOLD:
-            return AsrResult(text="", elapsed_ms=0, duration_sec=duration_sec)
-
-        trimmed = trim_silence(wav, sample_rate=sample_rate)
-        if trimmed.size < int(MIN_AUDIO_SEC * sample_rate):
+        duration_sec = float(np.asarray(samples).shape[0]) / float(sample_rate)
+        trimmed = extract_active_speech(samples, sample_rate=sample_rate)
+        if trimmed.size == 0:
             return AsrResult(text="", elapsed_ms=0, duration_sec=duration_sec)
 
         normalized = normalize_quiet_speech(trimmed)

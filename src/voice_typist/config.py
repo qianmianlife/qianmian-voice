@@ -333,7 +333,7 @@ class AppConfig:
     play_sounds: bool = True
     input_method: str = "clipboard"     # clipboard (preserves text + screenshots) | unicode (zero clipboard touch)
     restore_clipboard: bool = True
-    paste_delay_ms: int = 220
+    paste_delay_ms: int = 600
     tail_pad_ms: int = 140              # Grace buffer after stop tap so final syllable is never clipped
     max_recording_sec: int = 180        # Safety cap preventing forgotten open mic in toggle mode
 

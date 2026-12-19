@@ -47,6 +47,7 @@ from .win_hotkey import GlobalHotkeyListener
 from .win_injector import (
     capture_selected_text,
     detect_foreground_app_category,
+    get_clipboard_text,
     paste_text_to_focused_input,
 )
 
@@ -515,7 +516,12 @@ class VoiceTypistApp:
                         prefix = "已替换：" if captured_selection else "已生成："
                         self._emit_pill("done", f"{prefix}{preview}", f"AI {total_sec:.2f}s", 1900)
                     else:
-                        self._emit_pill("error", "粘贴失败，可右键托盘复制上一条", "", 2800)
+                        msg = (
+                            "请直接按 Ctrl+V 粘贴（已保留在剪贴板）"
+                            if get_clipboard_text() == final_text
+                            else "粘贴失败，可右键托盘复制上一条"
+                        )
+                        self._emit_pill("error", msg, "", 2800)
                     return
 
                 # ----------------------------------------------------------
@@ -597,7 +603,12 @@ class VoiceTypistApp:
                     badge = f"{'AI' if used_llm else '本地'} {total_sec:.2f}s"
                     self._emit_pill("done", label, badge, 1700)
                 else:
-                    self._emit_pill("error", "上屏失败，可右键托盘复制上一条", "", 2800)
+                    msg = (
+                        "请直接按 Ctrl+V 粘贴（已保留在剪贴板）"
+                        if get_clipboard_text() == final_text
+                        else "上屏失败，可右键托盘复制上一条"
+                    )
+                    self._emit_pill("error", msg, "", 2800)
             except Exception as exc:
                 logger.exception("Voice pipeline failed")
                 if cfg_snapshot.play_sounds:

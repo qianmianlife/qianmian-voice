@@ -331,19 +331,28 @@ def capture_selected_text(*, wait_timeout_ms: int = 190) -> str:
     return selected
 
 
-def _send_ctrl_v() -> None:
-    """Inject Ctrl+V via Win32 SendInput with our VTPY magic tag."""
+def _send_key_event(vk: int, *, key_up: bool = False) -> bool:
+    """Send a single Win32 keyboard event tagged with our VTPY magic marker."""
     user32 = ctypes.windll.user32
-    inputs = (_INPUT * 4)()
-    inputs[0].type = INPUT_KEYBOARD
-    inputs[0].u.ki = _KEYBDINPUT(VK_CONTROL, 0, 0, 0, INJECTED_MAGIC)
-    inputs[1].type = INPUT_KEYBOARD
-    inputs[1].u.ki = _KEYBDINPUT(VK_V, 0, 0, 0, INJECTED_MAGIC)
-    inputs[2].type = INPUT_KEYBOARD
-    inputs[2].u.ki = _KEYBDINPUT(VK_V, 0, KEYEVENTF_KEYUP, 0, INJECTED_MAGIC)
-    inputs[3].type = INPUT_KEYBOARD
-    inputs[3].u.ki = _KEYBDINPUT(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0, INJECTED_MAGIC)
-    user32.SendInput(4, ctypes.byref(inputs), ctypes.sizeof(_INPUT))
+    inp = _INPUT()
+    inp.type = INPUT_KEYBOARD
+    inp.u.ki = _KEYBDINPUT(vk, 0, KEYEVENTF_KEYUP if key_up else 0, 0, INJECTED_MAGIC)
+    return int(user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))) == 1
+
+
+def _send_ctrl_v() -> bool:
+    """Inject Ctrl+V via staggered Win32 SendInput events so Electron/browser editors never miss Ctrl."""
+    if not _send_key_event(VK_CONTROL):
+        return False
+    time.sleep(0.015)
+    v_down = _send_key_event(VK_V)
+    if v_down:
+        time.sleep(0.010)
+        v_up = _send_key_event(VK_V, key_up=True)
+    else:
+        v_up = False
+    ctrl_up = _send_key_event(VK_CONTROL, key_up=True)
+    return v_down and v_up and ctrl_up
 
 
 def type_unicode_text_directly(text: str) -> bool:
@@ -385,7 +394,7 @@ def paste_text_to_focused_input(
     *,
     input_method: str = "clipboard",
     restore_clipboard: bool = True,
-    restore_delay_ms: int = 220,
+    restore_delay_ms: int = 600,
 ) -> bool:
     """Inject text cleanly into the focused window (screenshot-safe clipboard OR zero-clipboard Unicode)."""
     if not text:
@@ -404,10 +413,12 @@ def paste_text_to_focused_input(
         return False
 
     time.sleep(0.025)
-    _send_ctrl_v()
+    if not _send_ctrl_v():
+        logger.warning("SendInput Ctrl+V was blocked or incomplete; keeping text in clipboard")
+        return False
 
     if restore_clipboard and saved_snapshot:
-        delay = max(0.14, min(1.2, restore_delay_ms / 1000.0))
+        delay = max(0.14, min(1.5, restore_delay_ms / 1000.0))
         time.sleep(delay)
         current = get_clipboard_text()
         if current == text:

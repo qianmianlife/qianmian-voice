@@ -156,3 +156,33 @@ def test_custom_command_combo_hotkey_alt_q():
     assert sm.handle_key(VK_Q, False, now=1.10).action is None
     assert sm.handle_key(VK_LMENU, False, now=1.14).action is None
     assert sm.is_recording is True
+
+
+def test_paste_keeps_clipboard_when_sendinput_fails(monkeypatch):
+    from voice_typist import win_injector
+    from voice_typist.config import AppConfig
+
+    restored = []
+    monkeypatch.setattr(win_injector, "snapshot_clipboard", lambda: {1: b"old"})
+    monkeypatch.setattr(win_injector, "_wait_modifiers_released", lambda: None)
+    monkeypatch.setattr(win_injector, "set_clipboard_text", lambda _text: True)
+    monkeypatch.setattr(win_injector, "_send_ctrl_v", lambda: False)
+    monkeypatch.setattr(win_injector, "restore_clipboard_snapshot", lambda snap: restored.append(snap))
+
+    assert win_injector.paste_text_to_focused_input("hello", restore_clipboard=True) is False
+    assert restored == []
+    assert AppConfig().paste_delay_ms == 600
+
+
+def test_send_ctrl_v_aborts_before_v_if_ctrl_blocked(monkeypatch):
+    from voice_typist import win_injector
+
+    sent = []
+
+    def _fake_send(vk, *, key_up=False):
+        sent.append((vk, key_up))
+        return False
+
+    monkeypatch.setattr(win_injector, "_send_key_event", _fake_send)
+    assert win_injector._send_ctrl_v() is False
+    assert sent == [(win_injector.VK_CONTROL, False)]

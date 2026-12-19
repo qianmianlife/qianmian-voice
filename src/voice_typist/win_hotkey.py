@@ -161,7 +161,7 @@ def parse_hotkey_spec(spec: str) -> ParsedHotkey:
             is_modifier_chord=False,
             required_modifiers=(),
             trigger_vks=vks,
-            suppress_key=False,
+            suppress_key=(vks == frozenset({VK_RMENU})),
             is_solo_alt=True,
         )
 
@@ -181,7 +181,10 @@ def parse_hotkey_spec(spec: str) -> ParsedHotkey:
             is_modifier_chord=False,
             required_modifiers=(),
             trigger_vks=vks,
-            suppress_key=(vks == frozenset({VK_CAPITAL})),
+            suppress_key=(
+                vks == frozenset({VK_CAPITAL})
+                or all(VK_F1 <= vk <= VK_F12 for vk in vks)
+            ),
             is_solo_alt=vks.issubset(ALT_VKS),
         )
 
@@ -259,6 +262,7 @@ class HotkeyStateMachine:
         # Primary dictation tracking
         self._trigger_down = False
         self._trigger_down_at = 0.0
+        self._trigger_suppressed = False
         self._last_toggle_at = -10.0
         self._combo_interrupted = False
         self._hold_started = False
@@ -280,6 +284,7 @@ class HotkeyStateMachine:
         self.command_parsed = parse_hotkey_spec(command_hotkey_spec) if command_hotkey_spec else None
         self.trigger_mode = trigger_mode if trigger_mode in ("toggle", "hold") else "toggle"
         self._trigger_down = False
+        self._trigger_suppressed = False
         self._combo_interrupted = False
         self._hold_started = False
         self._cmd_chord_armed = False
@@ -433,56 +438,63 @@ class HotkeyStateMachine:
                             m for m in self._pressed_modifiers
                             if not (self.parsed.is_solo_alt and m == "alt")
                         ]
+                        self._trigger_suppressed = bool(self.parsed.suppress_key and not other_mods)
                         if other_mods:
                             self._combo_interrupted = True
                         elif self.trigger_mode == "hold":
                             self._hold_started = True
                             self.is_recording = True
-                            self._update_modifiers(vk, True)
+                            if not self._trigger_suppressed:
+                                self._update_modifiers(vk, True)
                             return HookDecision(
                                 action="start",
-                                suppress=self.parsed.suppress_key,
+                                suppress=self._trigger_suppressed,
                             )
-                    self._update_modifiers(vk, True)
-                    return HookDecision(suppress=self.parsed.suppress_key)
+                    if not self._trigger_suppressed:
+                        self._update_modifiers(vk, True)
+                    return HookDecision(suppress=self._trigger_suppressed)
                 else:
-                    self._update_modifiers(vk, False)
+                    was_suppressed = self._trigger_suppressed
+                    self._trigger_suppressed = False
+                    if not was_suppressed:
+                        self._update_modifiers(vk, False)
                     if not self._trigger_down:
-                        return HookDecision(suppress=self.parsed.suppress_key)
+                        return HookDecision(suppress=was_suppressed)
                     interrupted = self._combo_interrupted
                     elapsed = ts - self._trigger_down_at
                     was_hold = self._hold_started
                     self._trigger_down = False
                     self._combo_interrupted = False
                     self._hold_started = False
+                    need_mask = self.parsed.is_solo_alt and not was_suppressed
 
                     if interrupted:
                         if was_hold and self.is_recording:
                             self.is_recording = False
-                            return HookDecision(action="cancel")
-                        return HookDecision()
+                            return HookDecision(action="cancel", suppress=was_suppressed)
+                        return HookDecision(suppress=was_suppressed)
 
                     if self.trigger_mode == "hold":
                         if was_hold:
                             self.is_recording = False
                             return HookDecision(
                                 action="stop",
-                                suppress=self.parsed.suppress_key,
-                                inject_menu_mask=self.parsed.is_solo_alt,
+                                suppress=was_suppressed,
+                                inject_menu_mask=need_mask,
                             )
-                        return HookDecision(suppress=self.parsed.suppress_key)
+                        return HookDecision(suppress=was_suppressed)
 
                     if elapsed <= 2.5 and (ts - self._last_toggle_at) >= self.debounce_sec:
                         self._last_toggle_at = ts
                         self.is_recording = not self.is_recording
                         return HookDecision(
                             action="toggle",
-                            suppress=self.parsed.suppress_key,
-                            inject_menu_mask=self.parsed.is_solo_alt,
+                            suppress=was_suppressed,
+                            inject_menu_mask=need_mask,
                         )
                     return HookDecision(
-                        suppress=self.parsed.suppress_key,
-                        inject_menu_mask=self.parsed.is_solo_alt,
+                        suppress=was_suppressed,
+                        inject_menu_mask=need_mask,
                     )
             else:
                 if is_down and self._trigger_down:

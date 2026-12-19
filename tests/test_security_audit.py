@@ -140,6 +140,8 @@ def test_pyside6_ui_offscreen_smoke():
     assert dlg.backup_api_box.isHidden()
     dlg.chk_backup_llm.setChecked(True)
     assert not dlg.backup_api_box.isHidden()
+    dlg.apply_btn.click()
+    assert "已保存并立即生效" in dlg.status_hint.text()
     dlg.close()
 
     qhw = QuickHotwordDialog()

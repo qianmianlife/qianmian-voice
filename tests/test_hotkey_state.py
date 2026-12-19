@@ -59,13 +59,15 @@ def test_hold_mode_and_esc_cancel():
     assert sm.handle_key(VK_LMENU, True, now=1.0).action is None
     assert sm.handle_key(VK_LMENU, False, now=1.1).action is None
 
-    # Right Alt press starts immediately; release stops
+    # Right Alt press starts immediately and is suppressed directly (0 menu-bar leak)
     d_start = sm.handle_key(VK_RMENU, True, now=2.0)
     assert d_start.action == "start"
+    assert d_start.suppress is True
     assert sm.is_recording is True
     d_stop = sm.handle_key(VK_RMENU, False, now=3.2)
     assert d_stop.action == "stop"
-    assert d_stop.inject_menu_mask is True
+    assert d_stop.suppress is True
+    assert d_stop.inject_menu_mask is False
     assert sm.is_recording is False
 
     # Esc cancels active recording
@@ -262,3 +264,28 @@ def test_restore_focus_only_when_self_owned(monkeypatch):
     state["fg_pid"] = os.getpid()
     assert win_injector.restore_focus_if_self_owned(111) is True
     assert state["restored"] == [111]
+
+
+def test_right_alt_suppresses_solo_and_passes_altgr_and_function_keys():
+    from voice_typist.win_hotkey import VK_F1
+
+    # Solo Right Alt is suppressed completely; Ctrl+Right Alt (European AltGr) passes through
+    sm_r = HotkeyStateMachine("right_alt", "toggle", debounce_sec=0.12)
+    assert sm_r.handle_key(VK_RMENU, True, now=1.00).suppress is True
+    d_up = sm_r.handle_key(VK_RMENU, False, now=1.08)
+    assert d_up.action == "toggle" and d_up.suppress is True and d_up.inject_menu_mask is False
+
+    sm_r.handle_key(VK_LCONTROL, True, now=2.00)
+    assert sm_r.handle_key(VK_RMENU, True, now=2.01).suppress is False
+    d_ag_up = sm_r.handle_key(VK_RMENU, False, now=2.08)
+    assert d_ag_up.action is None and d_ag_up.suppress is False
+    sm_r.handle_key(VK_LCONTROL, False, now=2.09)
+
+    # F2 solo is suppressed; Alt+F4 / Ctrl+F2 pass through
+    vk_f2 = VK_F1 + 1
+    sm_f2 = HotkeyStateMachine("f2", "toggle", debounce_sec=0.12)
+    assert sm_f2.handle_key(vk_f2, True, now=1.00).suppress is True
+    assert sm_f2.handle_key(vk_f2, False, now=1.06).suppress is True
+    sm_f2.handle_key(VK_LCONTROL, True, now=2.00)
+    assert sm_f2.handle_key(vk_f2, True, now=2.02).suppress is False
+    assert sm_f2.handle_key(vk_f2, False, now=2.08).suppress is False

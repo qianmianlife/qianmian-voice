@@ -306,16 +306,20 @@ class SettingsDialog(QDialog):
 
         # Bottom action bar
         btn_row = QHBoxLayout()
-        status_hint = QLabel("非敏感偏好保存在本地 data/；API 密钥单独加密存于当前 Windows 账号保险箱，软件目录零残留。")
-        status_hint.setObjectName("mutedHint")
-        btn_row.addWidget(status_hint, 1)
+        self.status_hint = QLabel("非敏感偏好保存在本地 data/；API 密钥单独加密存于当前 Windows 账号保险箱，软件目录零残留。")
+        self.status_hint.setObjectName("mutedHint")
+        self.status_hint.setWordWrap(True)
+        btn_row.addWidget(self.status_hint, 1)
 
-        cancel_btn = QPushButton("取消")
+        cancel_btn = QPushButton("关闭")
         cancel_btn.clicked.connect(self.reject)
-        save_btn = QPushButton("保存并立即生效")
+        self.apply_btn = QPushButton("保存并应用")
+        self.apply_btn.clicked.connect(self._save_settings_only)
+        save_btn = QPushButton("保存并关闭")
         save_btn.setObjectName("primaryBtn")
         save_btn.clicked.connect(self._save_and_close)
         btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(self.apply_btn)
         btn_row.addWidget(save_btn)
         root_layout.addLayout(btn_row)
 
@@ -1327,7 +1331,7 @@ class SettingsDialog(QDialog):
         if text:
             QGuiApplication.clipboard().setText(text)
 
-    def _save_and_close(self) -> None:
+    def _apply_current_settings(self) -> bool:
         new_cfg = self._build_candidate_config()
         hotwords = self.hotwords_edit.toPlainText()
         hot_rules = self.hot_rules_edit.toPlainText()
@@ -1336,5 +1340,15 @@ class SettingsDialog(QDialog):
             self._on_save(new_cfg, hotwords, hot_rules, autostart)
         except Exception as exc:
             QMessageBox.warning(self, "保存失败", f"未能保存设置：{exc}")
-            return
-        self.accept()
+            return False
+        self._cfg = new_cfg
+        return True
+
+    def _save_settings_only(self) -> None:
+        if self._apply_current_settings():
+            self.status_hint.setStyleSheet("color: #34D399; font-size: 12px;")
+            self.status_hint.setText("已保存并立即生效（窗口保持打开，可继续修改其他页面）。")
+
+    def _save_and_close(self) -> None:
+        if self._apply_current_settings():
+            self.accept()

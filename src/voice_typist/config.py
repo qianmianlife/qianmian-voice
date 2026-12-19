@@ -145,12 +145,12 @@ POLISH_STYLES: dict[str, dict[str, str]] = {
 }
 
 HOTKEY_PRESETS: list[tuple[str, str]] = [
-    ("both_alt", "左右 Alt 单按（推荐 · 默认）"),
-    ("right_alt", "仅右 Alt 单按"),
-    ("left_alt", "仅左 Alt 单按"),
-    ("capslock", "CapsLock（不切换大小写）"),
-    ("f2", "F2 键"),
-    ("f8", "F8 键"),
+    ("capslock", "CapsLock（推荐 · 不切换大小写，0 菜单栏冲突）"),
+    ("right_alt", "仅右 Alt 单按（推荐 · 直接拦截，保留左 Alt+Tab）"),
+    ("both_alt", "左右 Alt 单按（Electron/浏览器可能触发菜单栏）"),
+    ("left_alt", "仅左 Alt 单按（Electron/浏览器可能触发菜单栏）"),
+    ("f2", "F2 键（直接拦截，不影响组合键）"),
+    ("f8", "F8 键（直接拦截，不影响组合键）"),
     ("alt+space", "Alt + Space 组合键"),
     ("ctrl+win", "Ctrl + Win 组合键"),
 ]
@@ -327,9 +327,9 @@ def unprotect_secret(token: str) -> str:
 @dataclass
 class AppConfig:
     # Hotkey & trigger behavior
-    hotkey: str = "both_alt"            # both_alt | right_alt | left_alt | capslock | f2 | f8 | alt+space | ctrl+win | custom
+    hotkey: str = "capslock"            # capslock | right_alt | both_alt | left_alt | f2 | f8 | alt+space | ctrl+win | custom
     trigger_mode: str = "toggle"        # toggle (tap once start, tap again stop) | hold (hold to speak)
-    command_mode_enabled: bool = True
+    command_mode_enabled: bool = False  # Opt-in to avoid accidental Ctrl+Alt AI replies during normal dictation
     command_hotkey: str = "ctrl+alt"    # ctrl+alt (solo mod chord) | alt+q | alt+space | f4 | custom
     command_allow_empty_generate: bool = True  # Allow command key without selection to generate text directly
     play_sounds: bool = True

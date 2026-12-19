@@ -50,7 +50,9 @@ from .win_injector import (
     capture_selected_text,
     detect_foreground_app_category,
     get_clipboard_text,
+    get_foreground_window,
     paste_text_to_focused_input,
+    restore_focus_if_self_owned,
 )
 
 logger = logging.getLogger("voice_typist.app")
@@ -148,6 +150,7 @@ class VoiceTypistApp:
         self._session_mode = "dictate"  # dictate | command
         self._captured_selection = ""
         self._active_app_category: str | None = None
+        self._target_hwnd: int = 0
         self._settings_dialog: SettingsDialog | None = None
         self._last_final_text: str = ""
         existing_hist = load_history()
@@ -337,6 +340,7 @@ class VoiceTypistApp:
             return
 
         cfg_snapshot = self.cfg
+        self._target_hwnd = get_foreground_window()
 
         def _capture_and_start() -> None:
             try:
@@ -394,6 +398,7 @@ class VoiceTypistApp:
         try:
             self._session_mode = "dictate"
             self._captured_selection = ""
+            self._target_hwnd = get_foreground_window()
             self._active_app_category = (
                 detect_foreground_app_category() if self.cfg.llm_app_context_hint else None
             )
@@ -432,6 +437,8 @@ class VoiceTypistApp:
         self._emit_pill("transcribing", asr_pill_label, "", 0)
 
         app_category = self._active_app_category
+        target_hwnd = self._target_hwnd
+        self._target_hwnd = 0
         session_mode = self._session_mode
         captured_selection = self._captured_selection
         self._session_mode = "dictate"
@@ -483,6 +490,8 @@ class VoiceTypistApp:
                     final_text = rw_res.text
                     self._last_final_text = final_text
                     # Always use screenshot-safe clipboard paste for multi-line / selection replacement
+                    if target_hwnd and self._settings_dialog is None:
+                        restore_focus_if_self_owned(target_hwnd)
                     pasted = paste_text_to_focused_input(
                         final_text,
                         input_method="clipboard",
@@ -571,6 +580,8 @@ class VoiceTypistApp:
                         )
 
                 self._last_final_text = final_text
+                if target_hwnd and self._settings_dialog is None:
+                    restore_focus_if_self_owned(target_hwnd)
                 pasted = paste_text_to_focused_input(
                     final_text,
                     input_method=cfg_snapshot.input_method,

@@ -246,3 +246,57 @@ def test_native_gemini_aq_key_fallback_and_streaming_mocked():
     assert "".join(deltas) == "整理后的 Gemini 文本。"
     assert done["text"] == "整理后的 Gemini 文本。"
     assert done["usage"]["total_tokens"] == 51
+
+
+def test_backup_llm_failover_and_isolated_connection_test():
+    calls: list[str] = []
+
+    def _cfg() -> AppConfig:
+        return AppConfig(
+            llm_enabled=True,
+            llm_provider="siliconflow",
+            llm_base_url="https://api.siliconflow.cn/v1",
+            llm_model="Qwen/Qwen2.5-7B-Instruct",
+            llm_api_key="sk-primary",
+            llm_backup_provider="deepseek",
+            llm_backup_base_url="https://api.deepseek.com/v1",
+            llm_backup_model="deepseek-chat",
+            llm_backup_api_key="sk-backup",
+        )
+
+    def _handler_429(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.host)
+        if req.url.host == "api.siliconflow.cn":
+            return httpx.Response(429, text="rate limit")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "备用整理成功。"}}]})
+
+    polisher = LlmPolisher(http_client=httpx.Client(transport=httpx.MockTransport(_handler_429)))
+    res = polisher.polish("原始口语", _cfg())
+    assert calls == ["api.siliconflow.cn", "api.deepseek.com"]
+    assert res.used_llm is True and res.text == "备用整理成功。" and "备用" in res.error_note
+
+    # test_connection must NOT mask a failing primary behind the backup slot
+    ok, msg = polisher.test_connection(_cfg())
+    assert ok is False and "429" in msg
+
+    # Timeout triggers failover in rewrite_selection
+    def _handler_timeout(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "api.siliconflow.cn":
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Backup rewrite."}}]})
+
+    rw = LlmPolisher(http_client=httpx.Client(transport=httpx.MockTransport(_handler_timeout))).rewrite_selection(
+        "翻译成英文", _cfg(), selected_text="测试"
+    )
+    assert rw.used_llm is True and rw.text == "Backup rewrite."
+
+    # HTTP 400 (bad request) must NOT failover to backup
+    calls_400: list[str] = []
+
+    def _handler_400(req: httpx.Request) -> httpx.Response:
+        calls_400.append(req.url.host)
+        return httpx.Response(400, text="bad request")
+
+    r400 = LlmPolisher(http_client=httpx.Client(transport=httpx.MockTransport(_handler_400))).polish("原始口语", _cfg())
+    assert calls_400 == ["api.siliconflow.cn"]
+    assert r400.used_llm is False and r400.text == "原始口语"

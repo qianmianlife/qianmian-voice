@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import logging
+import os
 import time
 
 from .win_hotkey import (
@@ -329,6 +330,31 @@ def capture_selected_text(*, wait_timeout_ms: int = 190) -> str:
     if saved:
         restore_clipboard_snapshot(saved)
     return selected
+
+
+def get_foreground_window() -> int:
+    return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+
+
+def restore_focus_if_self_owned(target_hwnd: int) -> bool:
+    """Restore target window focus only if our own process (or nothing) currently holds focus."""
+    if not target_hwnd:
+        return False
+    user32 = ctypes.windll.user32
+    if not user32.IsWindow(target_hwnd):
+        return False
+    fg = int(user32.GetForegroundWindow() or 0)
+    if fg == target_hwnd:
+        return False
+    if fg:
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+        if int(pid.value) != os.getpid():
+            return False
+    if user32.SetForegroundWindow(target_hwnd):
+        time.sleep(0.025)
+        return True
+    return False
 
 
 def _send_key_event(vk: int, *, key_up: bool = False) -> bool:

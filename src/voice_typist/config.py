@@ -367,6 +367,10 @@ class AppConfig:
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_model: str = "deepseek-chat"
     llm_api_key: str = ""               # Held in memory as plaintext; encrypted via DPAPI on disk
+    llm_backup_provider: str = ""       # Optional single failover slot (empty = disabled)
+    llm_backup_base_url: str = ""
+    llm_backup_model: str = ""
+    llm_backup_api_key: str = ""        # Held in memory as plaintext; encrypted via DPAPI on disk
     llm_style: str = "natural"          # natural | formal | coding | translate_en
     llm_custom_prompt: str = ""
     llm_timeout_sec: float = 12.0
@@ -427,6 +431,29 @@ class AppConfig:
             return True
         return bool((self.llm_api_key or "").strip())
 
+    def backup_llm_config(self) -> "AppConfig | None":
+        """Return an AppConfig pointing at the optional backup LLM slot when fully configured."""
+        provider = (self.llm_backup_provider or "").strip()
+        if not provider:
+            return None
+        preset = LLM_PROVIDER_PRESETS.get(provider, {})
+        base = (self.llm_backup_base_url or "").strip().rstrip("/") or preset.get("base_url", "").rstrip("/")
+        model = (self.llm_backup_model or "").strip() or preset.get("model", "")
+        if not base or not model:
+            return None
+        candidate = AppConfig(
+            llm_enabled=True,
+            llm_provider=provider,
+            llm_base_url=base,
+            llm_model=model,
+            llm_api_key=(self.llm_backup_api_key or "").strip(),
+            llm_style=self.llm_style,
+            llm_custom_prompt=self.llm_custom_prompt,
+            llm_timeout_sec=self.llm_timeout_sec,
+            llm_app_context_hint=self.llm_app_context_hint,
+        )
+        return candidate if candidate.has_llm_credentials() else None
+
     def is_llm_ready(self) -> bool:
         """Whether everyday Alt dictation should auto-polish via LLM."""
         return bool(self.llm_enabled) and self.has_llm_credentials()
@@ -479,6 +506,10 @@ def save_personal_user_secrets(
     llm_provider: str | None = None,
     llm_base_url: str | None = None,
     llm_model: str | None = None,
+    llm_backup_api_key: str | None = None,
+    llm_backup_provider: str | None = None,
+    llm_backup_base_url: str | None = None,
+    llm_backup_model: str | None = None,
     asr_api_key: str | None = None,
     asr_provider: str | None = None,
     asr_base_url: str | None = None,
@@ -494,6 +525,10 @@ def save_personal_user_secrets(
         "llm_provider": existing.get("llm_provider", ""),
         "llm_base_url": existing.get("llm_base_url", ""),
         "llm_model": existing.get("llm_model", ""),
+        "llm_backup_api_key_encrypted": existing.get("llm_backup_api_key_encrypted", ""),
+        "llm_backup_provider": existing.get("llm_backup_provider", ""),
+        "llm_backup_base_url": existing.get("llm_backup_base_url", ""),
+        "llm_backup_model": existing.get("llm_backup_model", ""),
         "asr_api_key_encrypted": existing.get("asr_api_key_encrypted", ""),
         "asr_provider": existing.get("asr_provider", ""),
         "asr_base_url": existing.get("asr_base_url", ""),
@@ -515,6 +550,22 @@ def save_personal_user_secrets(
             payload["llm_provider"] = ""
             payload["llm_base_url"] = ""
             payload["llm_model"] = ""
+
+    if llm_backup_api_key is not None:
+        clean_bak_key = llm_backup_api_key.strip()
+        if clean_bak_key:
+            payload["llm_backup_api_key_encrypted"] = protect_secret(clean_bak_key)
+            if llm_backup_provider is not None:
+                payload["llm_backup_provider"] = llm_backup_provider.strip()
+            if llm_backup_base_url is not None:
+                payload["llm_backup_base_url"] = llm_backup_base_url.strip()
+            if llm_backup_model is not None:
+                payload["llm_backup_model"] = llm_backup_model.strip()
+        else:
+            payload["llm_backup_api_key_encrypted"] = ""
+            payload["llm_backup_provider"] = ""
+            payload["llm_backup_base_url"] = ""
+            payload["llm_backup_model"] = ""
 
     if asr_api_key is not None:
         clean_asr_key = asr_api_key.strip()
@@ -565,6 +616,7 @@ def load_config(
 
     if not load_secrets:
         filtered.pop("llm_api_key", None)
+        filtered.pop("llm_backup_api_key", None)
         filtered.pop("asr_api_key", None)
     else:
         # Legacy fallback if an older config.json still held encrypted keys (never written back there)
@@ -593,6 +645,18 @@ def load_config(
                     filtered["llm_base_url"] = str(vault["llm_base_url"])
                 if vault.get("llm_model"):
                     filtered["llm_model"] = str(vault["llm_model"])
+
+        vault_bak_enc = str(vault.get("llm_backup_api_key_encrypted") or "").strip()
+        if vault_bak_enc:
+            decrypted_bak = unprotect_secret(vault_bak_enc)
+            if decrypted_bak:
+                filtered["llm_backup_api_key"] = decrypted_bak
+                if vault.get("llm_backup_provider"):
+                    filtered["llm_backup_provider"] = str(vault["llm_backup_provider"])
+                if vault.get("llm_backup_base_url"):
+                    filtered["llm_backup_base_url"] = str(vault["llm_backup_base_url"])
+                if vault.get("llm_backup_model"):
+                    filtered["llm_backup_model"] = str(vault["llm_backup_model"])
 
         vault_asr_enc = str(vault.get("asr_api_key_encrypted") or "").strip()
         if vault_asr_enc:
@@ -632,8 +696,10 @@ def save_config(
 
     payload = asdict(cfg)
     raw_llm_key = str(payload.pop("llm_api_key", "") or "").strip()
+    raw_bak_key = str(payload.pop("llm_backup_api_key", "") or "").strip()
     raw_asr_key = str(payload.pop("asr_api_key", "") or "").strip()
     payload.pop("llm_api_key_encrypted", None)
+    payload.pop("llm_backup_api_key_encrypted", None)
     payload.pop("asr_api_key_encrypted", None)
 
     # Keep shareable data/config.json completely neutral when personal keys live in %LOCALAPPDATA%
@@ -641,6 +707,10 @@ def save_config(
         payload["llm_provider"] = "deepseek"
         payload["llm_base_url"] = "https://api.deepseek.com/v1"
         payload["llm_model"] = "deepseek-chat"
+    if raw_bak_key:
+        payload["llm_backup_provider"] = ""
+        payload["llm_backup_base_url"] = ""
+        payload["llm_backup_model"] = ""
     if raw_asr_key:
         payload["asr_provider"] = "local_sensevoice"
         payload["asr_base_url"] = ""
@@ -651,12 +721,16 @@ def save_config(
     tmp_path.replace(config_path)
 
     # Persist encrypted keys + key-bound provider strictly in per-Windows-account DPAPI vault
-    if write_vault and (raw_llm_key or raw_asr_key or resolved_secrets.exists()):
+    if write_vault and (raw_llm_key or raw_bak_key or raw_asr_key or resolved_secrets.exists()):
         save_personal_user_secrets(
             llm_api_key=raw_llm_key,
             llm_provider=cfg.llm_provider if raw_llm_key else "",
             llm_base_url=cfg.llm_base_url if raw_llm_key else "",
             llm_model=cfg.llm_model if raw_llm_key else "",
+            llm_backup_api_key=raw_bak_key,
+            llm_backup_provider=cfg.llm_backup_provider if raw_bak_key else "",
+            llm_backup_base_url=cfg.llm_backup_base_url if raw_bak_key else "",
+            llm_backup_model=cfg.llm_backup_model if raw_bak_key else "",
             asr_api_key=raw_asr_key,
             asr_provider=cfg.asr_provider if raw_asr_key else "",
             asr_base_url=cfg.asr_base_url if raw_asr_key else "",

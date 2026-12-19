@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -260,6 +262,7 @@ class SettingsDialog(QDialog):
     """Main tabbed configuration, hotword glossary, history, and security audit dialog."""
 
     test_finished = Signal(bool, str)
+    backup_test_finished = Signal(bool, str)
     ollama_detected = Signal(str, list)
 
     def __init__(
@@ -285,6 +288,7 @@ class SettingsDialog(QDialog):
         self.setStyleSheet(DARK_QSS)
 
         self.test_finished.connect(self._on_llm_test_result)
+        self.backup_test_finished.connect(self._on_backup_llm_test_result)
         self.ollama_detected.connect(self._on_ollama_detected)
 
         root_layout = QVBoxLayout(self)
@@ -493,6 +497,9 @@ class SettingsDialog(QDialog):
     # Tab 2: AI Oral-to-Written Polisher
     # ------------------------------------------------------------------
     def _build_llm_tab(self) -> None:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setSpacing(10)
@@ -575,6 +582,56 @@ class SettingsDialog(QDialog):
         form.addRow("", self.ollama_help_widget)
         layout.addWidget(api_box)
 
+        self.chk_backup_llm = QCheckBox("启用 1 个备用接口（主接口限流/用完/超时自动切换；请仅填免费接口，切勿填付费密钥）")
+        self.chk_backup_llm.toggled.connect(self._on_backup_llm_toggled)
+        layout.addWidget(self.chk_backup_llm)
+
+        self.backup_api_box = QGroupBox("备用接口配置（密钥同样单独加密存于系统账号保险箱）")
+        b_form = QFormLayout(self.backup_api_box)
+        b_form.setSpacing(7)
+        self.backup_provider_combo = QComboBox()
+        for key, meta in LLM_PROVIDER_PRESETS.items():
+            self.backup_provider_combo.addItem(meta["label"], key)
+        self.backup_provider_combo.currentIndexChanged.connect(self._on_backup_provider_changed)
+        b_form.addRow("备用服务商：", self.backup_provider_combo)
+
+        self.backup_base_url_edit = QLineEdit()
+        self.backup_base_url_edit.setPlaceholderText("例如：https://generativelanguage.googleapis.com/v1beta")
+        b_form.addRow("Base URL：", self.backup_base_url_edit)
+
+        self.backup_model_edit = QLineEdit()
+        self.backup_model_edit.setPlaceholderText("例如：Qwen/Qwen2.5-7B-Instruct 或 gemini-3.5-flash-lite")
+        b_form.addRow("模型名称：", self.backup_model_edit)
+
+        bk_row = QHBoxLayout()
+        self.backup_api_key_edit = QLineEdit()
+        self.backup_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.backup_api_key_edit.setPlaceholderText("粘贴备用 API Key（本地 Ollama 可留空）")
+        self.show_backup_key_btn = QPushButton("显示")
+        self.show_backup_key_btn.setCheckable(True)
+        self.show_backup_key_btn.toggled.connect(
+            lambda checked: (
+                self.backup_api_key_edit.setEchoMode(
+                    QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+                ),
+                self.show_backup_key_btn.setText("隐藏" if checked else "显示"),
+            )
+        )
+        self.test_backup_llm_btn = QPushButton("测试备用")
+        self.test_backup_llm_btn.clicked.connect(self._run_backup_llm_test)
+        bk_row.addWidget(self.backup_api_key_edit, 1)
+        bk_row.addWidget(self.show_backup_key_btn)
+        bk_row.addWidget(self.test_backup_llm_btn)
+        b_form.addRow("API Key：", bk_row)
+
+        self.backup_status_label = QLabel("")
+        self.backup_status_label.setObjectName("mutedHint")
+        self.backup_status_label.setWordWrap(True)
+        self.backup_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        b_form.addRow("", self.backup_status_label)
+        self.backup_api_box.setVisible(False)
+        layout.addWidget(self.backup_api_box)
+
         style_box = QGroupBox("整理风格与场景提示")
         s_form = QFormLayout(style_box)
         self.style_combo = QComboBox()
@@ -591,8 +648,9 @@ class SettingsDialog(QDialog):
         s_form.addRow("补充要求：", self.custom_prompt_edit)
         layout.addWidget(style_box)
         layout.addStretch(1)
+        scroll.setWidget(tab)
 
-        self.tabs.addTab(tab, "AI 口语整理")
+        self.tabs.addTab(scroll, "AI 口语整理")
 
     # ------------------------------------------------------------------
     # Tab 3: Hotwords & Rules (CapsWriter Phoneme RAG format)
@@ -846,6 +904,32 @@ class SettingsDialog(QDialog):
         self.base_url_edit.setText(cfg.llm_base_url)
         self.model_edit.setText(cfg.llm_model)
         self.api_key_edit.setText(cfg.llm_api_key)
+
+        has_backup = bool((cfg.llm_backup_provider or "").strip())
+        self.chk_backup_llm.blockSignals(True)
+        self.chk_backup_llm.setChecked(has_backup)
+        self.chk_backup_llm.blockSignals(False)
+        self.backup_api_box.setVisible(has_backup)
+        bak_provider = (cfg.llm_backup_provider or "").strip() or (
+            "gemini" if cfg.llm_provider == "siliconflow" else "siliconflow"
+        )
+        self.backup_provider_combo.blockSignals(True)
+        for i in range(self.backup_provider_combo.count()):
+            if self.backup_provider_combo.itemData(i) == bak_provider:
+                self.backup_provider_combo.setCurrentIndex(i)
+                break
+        self.backup_provider_combo.blockSignals(False)
+        if has_backup:
+            self.backup_base_url_edit.setText(cfg.llm_backup_base_url)
+            self.backup_model_edit.setText(cfg.llm_backup_model)
+            self.backup_api_key_edit.setText(cfg.llm_backup_api_key)
+        else:
+            preset = LLM_PROVIDER_PRESETS.get(bak_provider, {})
+            self.backup_base_url_edit.setText(preset.get("base_url", ""))
+            self.backup_model_edit.setText(
+                "gemini-3.5-flash-lite" if bak_provider == "gemini" else preset.get("model", "")
+            )
+            self.backup_api_key_edit.clear()
         for i in range(self.style_combo.count()):
             if self.style_combo.itemData(i) == cfg.llm_style:
                 self.style_combo.setCurrentIndex(i)
@@ -916,6 +1000,18 @@ class SettingsDialog(QDialog):
             self.base_url_edit.setText(preset.get("base_url", ""))
             self.model_edit.setText(preset.get("model", ""))
 
+    def _on_backup_llm_toggled(self, checked: bool) -> None:
+        self.backup_api_box.setVisible(checked)
+
+    def _on_backup_provider_changed(self, idx: int) -> None:
+        provider = str(self.backup_provider_combo.itemData(idx) or "custom")
+        preset = LLM_PROVIDER_PRESETS.get(provider, {})
+        if provider != "custom":
+            self.backup_base_url_edit.setText(preset.get("base_url", ""))
+            self.backup_model_edit.setText(
+                "gemini-3.5-flash-lite" if provider == "gemini" else preset.get("model", "")
+            )
+
     def _build_candidate_config(self) -> AppConfig:
         return AppConfig(
             hotkey=self.custom_hotkey_edit.text().strip().lower() or "both_alt",
@@ -952,6 +1048,10 @@ class SettingsDialog(QDialog):
             llm_base_url=self.base_url_edit.text().strip(),
             llm_model=self.model_edit.text().strip(),
             llm_api_key=self.api_key_edit.text().strip(),
+            llm_backup_provider=str(self.backup_provider_combo.currentData() or "custom") if self.chk_backup_llm.isChecked() else "",
+            llm_backup_base_url=self.backup_base_url_edit.text().strip() if self.chk_backup_llm.isChecked() else "",
+            llm_backup_model=self.backup_model_edit.text().strip() if self.chk_backup_llm.isChecked() else "",
+            llm_backup_api_key=self.backup_api_key_edit.text().strip() if self.chk_backup_llm.isChecked() else "",
             llm_style=str(self.style_combo.currentData() or "natural"),
             llm_custom_prompt=self.custom_prompt_edit.toPlainText().strip(),
             llm_timeout_sec=self._cfg.llm_timeout_sec,
@@ -980,6 +1080,31 @@ class SettingsDialog(QDialog):
     def _on_llm_test_result(self, ok: bool, msg: str) -> None:
         self.test_llm_btn.setEnabled(True)
         self._set_test_status(msg, "#34D399" if ok else "#F87171")
+
+    def _run_backup_llm_test(self) -> None:
+        bak_cfg = self._build_candidate_config().backup_llm_config() or AppConfig(
+            llm_enabled=True,
+            llm_provider=str(self.backup_provider_combo.currentData() or "custom"),
+            llm_base_url=self.backup_base_url_edit.text().strip(),
+            llm_model=self.backup_model_edit.text().strip(),
+            llm_api_key=self.backup_api_key_edit.text().strip(),
+        )
+        self.test_backup_llm_btn.setEnabled(False)
+        self.backup_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.backup_status_label.setStyleSheet("color: #8E97AE; font-size: 12px;")
+        self.backup_status_label.setText("正在向备用接口发送测试句，请稍候...")
+
+        def _worker() -> None:
+            ok, msg = self._polisher.test_connection(bak_cfg)
+            self.backup_test_finished.emit(ok, msg)
+
+        threading.Thread(target=_worker, daemon=True, name="llm-backup-test").start()
+
+    def _on_backup_llm_test_result(self, ok: bool, msg: str) -> None:
+        self.test_backup_llm_btn.setEnabled(True)
+        self.backup_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.backup_status_label.setStyleSheet(f"color: {'#34D399' if ok else '#F87171'}; font-size: 12px;")
+        self.backup_status_label.setText(msg)
 
     def _run_ollama_detect(self) -> None:
         self.detect_ollama_btn.setEnabled(False)

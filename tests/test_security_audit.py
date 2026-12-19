@@ -137,6 +137,9 @@ def test_pyside6_ui_offscreen_smoke():
     assert dlg.ollama_copy_cmd_btn.isHidden()
     dlg._on_ollama_detected("no_models", [])
     assert not dlg.ollama_copy_cmd_btn.isHidden()
+    assert dlg.backup_api_box.isHidden()
+    dlg.chk_backup_llm.setChecked(True)
+    assert not dlg.backup_api_box.isHidden()
     dlg.close()
 
     qhw = QuickHotwordDialog()

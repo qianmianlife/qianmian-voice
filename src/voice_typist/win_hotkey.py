@@ -48,6 +48,7 @@ VK_MENU_MASK = 0xE8  # Unassigned Win32 VK used by AutoHotkey (#MenuMaskKey) to 
 # Magic dwExtraInfo tag identifying our own injected mask/paste events
 INJECTED_MAGIC = 0x56545059  # "VTPY"
 
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 INPUT_KEYBOARD = 1
 
@@ -479,7 +480,10 @@ class HotkeyStateMachine:
                             suppress=self.parsed.suppress_key,
                             inject_menu_mask=self.parsed.is_solo_alt,
                         )
-                    return HookDecision(suppress=self.parsed.suppress_key)
+                    return HookDecision(
+                        suppress=self.parsed.suppress_key,
+                        inject_menu_mask=self.parsed.is_solo_alt,
+                    )
             else:
                 if is_down and self._trigger_down:
                     self._combo_interrupted = True
@@ -592,6 +596,20 @@ def _send_menu_mask_key() -> None:
     user32.SendInput(2, ctypes.byref(inputs), ctypes.sizeof(_INPUT))
 
 
+def _send_menu_mask_and_release_alt(vk: int) -> bool:
+    """Atomically inject VK 0xE8 down/up strictly before Alt key-up to prevent menu-bar focus."""
+    user32 = ctypes.windll.user32
+    inputs = (_INPUT * 3)()
+    inputs[0].type = INPUT_KEYBOARD
+    inputs[0].u.ki = _KEYBDINPUT(VK_MENU_MASK, 0, 0, 0, INJECTED_MAGIC)
+    inputs[1].type = INPUT_KEYBOARD
+    inputs[1].u.ki = _KEYBDINPUT(VK_MENU_MASK, 0, KEYEVENTF_KEYUP, 0, INJECTED_MAGIC)
+    alt_flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk == VK_RMENU else 0)
+    inputs[2].type = INPUT_KEYBOARD
+    inputs[2].u.ki = _KEYBDINPUT(vk, 0, alt_flags, 0, INJECTED_MAGIC)
+    return int(user32.SendInput(3, ctypes.byref(inputs), ctypes.sizeof(_INPUT))) == 3
+
+
 def _query_physical_modifiers() -> set[str]:
     """Read live physical modifier state from Win32 to prevent stuck keys after sleep/lock."""
     user32 = ctypes.windll.user32
@@ -702,10 +720,15 @@ class GlobalHotkeyListener:
                 is_down = w_param in (WM_KEYDOWN, WM_SYSKEYDOWN)
                 is_up = w_param in (WM_KEYUP, WM_SYSKEYUP)
                 if is_down or is_up:
+                    vk = int(kb.vkCode)
                     with self._lock:
-                        decision = self.state.handle_key(int(kb.vkCode), is_down)
+                        decision = self.state.handle_key(vk, is_down)
+                    suppress = decision.suppress
                     if decision.inject_menu_mask:
-                        _send_menu_mask_key()
+                        if not suppress and is_up and vk in ALT_VKS:
+                            suppress = _send_menu_mask_and_release_alt(vk)
+                        else:
+                            _send_menu_mask_key()
                     if decision.action and self._on_action is not None:
                         action = decision.action
                         threading.Thread(
@@ -713,7 +736,7 @@ class GlobalHotkeyListener:
                             args=(action,),
                             daemon=True,
                         ).start()
-                    if decision.suppress:
+                    if suppress:
                         return 1
             return user32.CallNextHookEx(self._hook_handle, n_code, w_param, l_param)
 

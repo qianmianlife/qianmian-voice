@@ -10,6 +10,7 @@ Upgrades in v1.1:
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import math
 import time
 
@@ -23,6 +24,13 @@ GWL_EXSTYLE = -20
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
+WM_MOUSEACTIVATE = 0x0021
+MA_NOACTIVATE = 3
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
 
 
 class FloatingPillWidget(QWidget):
@@ -73,17 +81,50 @@ class FloatingPillWidget(QWidget):
         self._hide_timer.timeout.connect(self.hide_pill)
 
     def _apply_win32_noactivate(self) -> None:
+        if QApplication.platformName() != "windows":
+            return
         try:
             hwnd = int(self.winId())
+            if not hwnd:
+                return
             user32 = ctypes.windll.user32
+            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            ]
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             user32.SetWindowLongW(
                 hwnd,
                 GWL_EXSTYLE,
                 style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             )
+            user32.SetWindowPos(
+                hwnd,
+                wintypes.HWND(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
         except Exception:
             pass
+
+    def nativeEvent(self, event_type, message):
+        if event_type in (b"windows_generic_MSG", "windows_generic_MSG"):
+            try:
+                if wintypes.MSG.from_address(int(message)).message == WM_MOUSEACTIVATE:
+                    return True, MA_NOACTIVATE
+            except (AttributeError, ValueError, TypeError):
+                pass
+        return super().nativeEvent(event_type, message)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -153,6 +194,7 @@ class FloatingPillWidget(QWidget):
         was_visible = self.isVisible()
         if not was_visible:
             self.setWindowOpacity(0.0)
+            self._apply_win32_noactivate()
             self.show()
             self._apply_win32_noactivate()
 

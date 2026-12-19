@@ -22,6 +22,8 @@ from .config import AppConfig, POLISH_STYLES
 
 logger = logging.getLogger("voice_typist.llm")
 
+_FAILOVER_STATUS_CODES = frozenset({401, 402, 403, 408, 429})
+
 _BASE_SYSTEM_PROMPT = """你是一位极速精准的「语音输入法口语整理器」（高级智能复读机），负责把用户口述转写出来的文字整理成干净、自然、可直接发送的成文。
 
 【绝对红线】
@@ -533,6 +535,38 @@ class LlmPolisher:
                 return
         raise RuntimeError(last_err or "上游模型流式调用失败")
 
+    def _post_with_failover(
+        self,
+        messages: list[dict[str, str]],
+        cfg: AppConfig,
+        *,
+        temperature: float,
+        timeout: float,
+    ) -> tuple[int, str, dict[str, int] | None, str, bool]:
+        """Try primary LLM; on quota/rate-limit/auth/5xx/network failure, retry the single backup slot once."""
+        backup_cfg = cfg.backup_llm_config()
+        try:
+            code, raw_out, usage, detail = self._post_completion(
+                messages, cfg, temperature=temperature, timeout=timeout
+            )
+            if code == 200 or backup_cfg is None or (code not in _FAILOVER_STATUS_CODES and code < 500):
+                return code, raw_out, usage, detail, False
+            reason = f"HTTP {code}"
+        except (httpx.HTTPError, TimeoutError) as exc:
+            if backup_cfg is None:
+                raise
+            reason = type(exc).__name__
+        logger.warning(
+            "Primary LLM failed (%s); failing over to backup %s/%s",
+            reason,
+            backup_cfg.llm_provider,
+            backup_cfg.resolved_llm_model(),
+        )
+        code, raw_out, usage, detail = self._post_completion(
+            messages, backup_cfg, temperature=temperature, timeout=timeout
+        )
+        return code, raw_out, usage, detail, True
+
     def polish(
         self,
         text: str,
@@ -559,7 +593,7 @@ class LlmPolisher:
                 all_hotwords=all_hotwords,
                 app_category=app_category if cfg.llm_app_context_hint else None,
             )
-            status_code, raw_out, _usage, detail = self._post_completion(
+            status_code, raw_out, _usage, detail, used_backup = self._post_with_failover(
                 messages, cfg, temperature=0.2, timeout=float(cfg.llm_timeout_sec)
             )
             if status_code != 200:
@@ -577,6 +611,7 @@ class LlmPolisher:
                 text=final_text,
                 elapsed_ms=int((time.perf_counter() - t0) * 1000),
                 used_llm=True,
+                error_note="已切备用" if used_backup else "",
             )
         except Exception as exc:
             logger.warning("LLM polish failed (%s); falling back to local ASR output", exc)
@@ -620,7 +655,7 @@ class LlmPolisher:
                 app_category=app_category if cfg.llm_app_context_hint else None,
             )
             timeout = max(18.0, float(cfg.llm_timeout_sec))
-            status_code, raw_out, _usage, detail = self._post_completion(
+            status_code, raw_out, _usage, detail, used_backup = self._post_with_failover(
                 messages, cfg, temperature=0.35, timeout=timeout
             )
             if status_code != 200:
@@ -644,6 +679,7 @@ class LlmPolisher:
                 text=final_text,
                 elapsed_ms=int((time.perf_counter() - t0) * 1000),
                 used_llm=True,
+                error_note="已切备用" if used_backup else "",
             )
         except Exception as exc:
             logger.warning("LLM rewrite failed: %s", exc)

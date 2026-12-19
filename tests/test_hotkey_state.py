@@ -186,3 +186,79 @@ def test_send_ctrl_v_aborts_before_v_if_ctrl_blocked(monkeypatch):
     monkeypatch.setattr(win_injector, "_send_key_event", _fake_send)
     assert win_injector._send_ctrl_v() is False
     assert sent == [(win_injector.VK_CONTROL, False)]
+
+
+def test_solo_alt_masks_menu_on_debounce_timeout_and_atomic_release(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+    from voice_typist import win_hotkey
+
+    sm = HotkeyStateMachine("both_alt", "toggle", debounce_sec=0.12)
+    sm.handle_key(VK_LMENU, True, now=1.00)
+    assert sm.handle_key(VK_LMENU, False, now=1.05).action == "toggle"
+
+    # Debounced release still emits menu mask so Alt never grabs menu bar
+    sm.handle_key(VK_LMENU, True, now=1.08)
+    d_debounce = sm.handle_key(VK_LMENU, False, now=1.10)
+    assert d_debounce.action is None
+    assert d_debounce.inject_menu_mask is True
+
+    # Held > 2.5s release still emits menu mask
+    sm.handle_key(VK_RMENU, True, now=2.00)
+    d_long = sm.handle_key(VK_RMENU, False, now=5.00)
+    assert d_long.action is None
+    assert d_long.inject_menu_mask is True
+
+    captured = []
+
+    class _FakeUser32:
+        def SendInput(self, count, ptr, _size):
+            arr = ctypes.cast(ptr, ctypes.POINTER(win_hotkey._INPUT * count)).contents
+            for i in range(count):
+                ki = arr[i].u.ki
+                captured.append((ki.wVk, ki.dwFlags))
+            return count
+
+    monkeypatch.setattr(win_hotkey.ctypes, "windll", SimpleNamespace(user32=_FakeUser32()))
+    assert win_hotkey._send_menu_mask_and_release_alt(VK_RMENU) is True
+    assert captured == [
+        (win_hotkey.VK_MENU_MASK, 0),
+        (win_hotkey.VK_MENU_MASK, win_hotkey.KEYEVENTF_KEYUP),
+        (VK_RMENU, win_hotkey.KEYEVENTF_KEYUP | win_hotkey.KEYEVENTF_EXTENDEDKEY),
+    ]
+
+
+def test_restore_focus_only_when_self_owned(monkeypatch):
+    import ctypes
+    import os
+    from types import SimpleNamespace
+    from voice_typist import win_injector
+
+    state = {"fg": 222, "fg_pid": os.getpid() + 999, "restored": []}
+
+    class _FakeUser32:
+        def IsWindow(self, hwnd):
+            return hwnd == 111
+
+        def GetForegroundWindow(self):
+            return state["fg"]
+
+        def GetWindowThreadProcessId(self, _hwnd, pid_ptr):
+            ctypes.cast(pid_ptr, ctypes.POINTER(ctypes.wintypes.DWORD)).contents.value = state["fg_pid"]
+            return 1
+
+        def SetForegroundWindow(self, hwnd):
+            state["restored"].append(hwnd)
+            return 1
+
+    monkeypatch.setattr(win_injector.ctypes, "windll", SimpleNamespace(user32=_FakeUser32()))
+    monkeypatch.setattr(win_injector.time, "sleep", lambda _s: None)
+
+    # Foreign window: must NOT steal focus away from user's chosen app
+    assert win_injector.restore_focus_if_self_owned(111) is False
+    assert state["restored"] == []
+
+    # Self-owned window: restore original target
+    state["fg_pid"] = os.getpid()
+    assert win_injector.restore_focus_if_self_owned(111) is True
+    assert state["restored"] == [111]

@@ -212,3 +212,45 @@ def test_get_system_hardware_summary():
     assert ram_gb >= 0 and free_gb >= 0
     if sys.platform == "win32":
         assert ram_gb > 0
+
+
+def test_backup_llm_dpapi_roundtrip_and_clear(tmp_path):
+    primary_key = "sk-primary-secret-0001"
+    backup_key = "AIzaSy-backup-secret-0002"
+    cfg_path = tmp_path / "data" / "config.json"
+    vault_path = tmp_path / "vault" / "secrets.json"
+
+    cfg = AppConfig(
+        llm_enabled=True,
+        llm_provider="siliconflow",
+        llm_base_url="https://api.siliconflow.cn/v1",
+        llm_model="Qwen/Qwen2.5-7B-Instruct",
+        llm_api_key=primary_key,
+        llm_backup_provider="gemini",
+        llm_backup_base_url="https://generativelanguage.googleapis.com/v1beta",
+        llm_backup_model="gemini-3.5-flash-lite",
+        llm_backup_api_key=backup_key,
+    )
+    save_config(cfg, cfg_path, secrets_path=vault_path)
+    raw_cfg = cfg_path.read_text(encoding="utf-8")
+    assert backup_key not in raw_cfg
+    assert "dpapi:" not in raw_cfg
+    parsed = json.loads(raw_cfg)
+    assert parsed["llm_backup_provider"] == ""
+    assert "llm_backup_api_key" not in parsed
+
+    loaded = load_config(cfg_path, secrets_path=vault_path)
+    assert loaded.llm_backup_api_key == backup_key
+    bak = loaded.backup_llm_config()
+    assert bak is not None and bak.llm_provider == "gemini" and bak.llm_model == "gemini-3.5-flash-lite"
+
+    # Without secrets (e.g. shared folder): backup slot is empty and inactive
+    assert load_config(cfg_path, secrets_path=tmp_path / "none.json").backup_llm_config() is None
+
+    # Disabling backup clears it from vault while keeping primary intact
+    loaded.llm_backup_provider = ""
+    loaded.llm_backup_api_key = ""
+    save_config(loaded, cfg_path, secrets_path=vault_path)
+    reloaded = load_config(cfg_path, secrets_path=vault_path)
+    assert reloaded.llm_api_key == primary_key
+    assert reloaded.backup_llm_config() is None

@@ -422,8 +422,12 @@ class VoiceTypistApp:
             self._bridge.tray_state.emit("recording")
             if self.cfg.play_sounds:
                 play_chime("start")
-            hk = "Alt" if "alt" in self.cfg.hotkey else self.cfg.hotkey.upper()
-            hint = f"聆听中 · 再按 {hk} 上屏" if self.cfg.trigger_mode == "toggle" else "聆听中 · 松开即上屏"
+            hk = {
+                "right_alt": "右Alt",
+                "left_alt": "左Alt",
+                "capslock": "Caps",
+            }.get(self.cfg.hotkey, "Alt" if "alt" in self.cfg.hotkey else self.cfg.hotkey.upper())
+            hint = f"聆听中 · {hk}" if self.cfg.trigger_mode == "toggle" else "聆听中 · 松开上屏"
             self._emit_pill("recording", hint, "", 0)
         except Exception as exc:
             logger.exception("Failed starting microphone capture")
@@ -445,9 +449,9 @@ class VoiceTypistApp:
 
         self._bridge.tray_state.emit("processing")
         asr_pill_label = (
-            f"云端强识别（{self.cfg.asr_provider}）中..."
+            f"识别中（{self.cfg.asr_provider}）..."
             if self.cfg.is_cloud_asr_ready()
-            else "本地 SenseVoice 识别中..."
+            else "本地识别中..."
         )
         self._emit_pill("transcribing", asr_pill_label, "", 0)
 
@@ -568,7 +572,7 @@ class VoiceTypistApp:
                 notice_note = ""
 
                 if will_use_llm:
-                    self._emit_pill("polishing", "AI 口语整理中...", f"{asr_res.elapsed_ms}ms", 0)
+                    self._emit_pill("polishing", "AI 润色中...", f"{asr_res.elapsed_ms}ms", 0)
                     pol_res = self.polisher.polish(
                         local_text,
                         cfg_snapshot,
@@ -624,8 +628,8 @@ class VoiceTypistApp:
 
                 total_sec = time.perf_counter() - t_all
                 preview = final_text.replace("\n", " ")
-                if len(preview) > 22:
-                    preview = preview[:22] + "…"
+                if len(preview) > 14:
+                    preview = preview[:14] + "…"
                 if pasted:
                     if cfg_snapshot.play_sounds:
                         play_chime("done")

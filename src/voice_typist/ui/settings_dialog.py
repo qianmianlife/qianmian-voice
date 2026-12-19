@@ -67,83 +67,158 @@ OLLAMA_DEFAULT_PULL_CMD = "ollama run qwen2.5:3b"
 
 DARK_QSS = """
 QDialog, QWidget {
-    background-color: #101218;
-    color: #ECEEF4;
+    background-color: #07050E;
+    color: #FAF5EE;
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 13px;
 }
+QScrollArea, QScrollArea > QWidget > QWidget {
+    background-color: #100B1C;
+    border: none;
+}
 QTabWidget::pane {
-    border: 1px solid #232736;
-    border-radius: 10px;
-    background-color: #151822;
+    border: 1px solid rgba(235, 208, 167, 0.16);
+    border-radius: 12px;
+    background-color: #100B1C;
     padding: 8px;
 }
 QTabBar::tab {
-    background-color: #151822;
-    color: #9BA3B8;
+    background-color: #100B1C;
+    color: #A99D98;
     padding: 8px 16px;
     margin-right: 4px;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
-    border: 1px solid #232736;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    border: 1px solid rgba(235, 208, 167, 0.12);
     border-bottom: none;
 }
+QTabBar::tab:hover {
+    color: #FAF5EE;
+    background-color: #181129;
+}
 QTabBar::tab:selected {
-    background-color: #1E2232;
+    background-color: #181129;
     color: #EBD0A7;
+    border-color: rgba(235, 208, 167, 0.34);
     font-weight: 600;
 }
 QGroupBox {
-    border: 1px solid #252A3A;
-    border-radius: 8px;
+    background-color: #100B1C;
+    border: 1px solid rgba(235, 208, 167, 0.16);
+    border-radius: 10px;
     margin-top: 12px;
     padding: 12px 12px 10px 12px;
     font-weight: 600;
-    color: #EBD0A7;
+    color: #DFC092;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     left: 12px;
     padding: 0 6px;
 }
-QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
-    background-color: #0D0F15;
-    border: 1px solid #2A3044;
-    border-radius: 6px;
-    padding: 6px 8px;
-    color: #F2F4F8;
-    selection-background-color: #3B4970;
+QLabel {
+    background: transparent;
 }
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
+    background-color: #140E22;
+    border: 1px solid rgba(235, 208, 167, 0.18);
+    border-radius: 7px;
+    padding: 6px 8px;
+    color: #FAF5EE;
+    selection-background-color: rgba(223, 192, 146, 0.28);
+    selection-color: #FAF5EE;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border: 1px solid #EBD0A7;
 }
+QComboBox QAbstractItemView {
+    background-color: #140E22;
+    color: #FAF5EE;
+    border: 1px solid rgba(235, 208, 167, 0.30);
+    selection-background-color: rgba(223, 192, 146, 0.22);
+    selection-color: #F7E2B6;
+    outline: none;
+}
+QListWidget::item {
+    padding: 4px 6px;
+    border-radius: 5px;
+}
+QListWidget::item:selected {
+    background-color: rgba(223, 192, 146, 0.18);
+    color: #F7E2B6;
+}
 QPushButton {
-    background-color: #202536;
-    border: 1px solid #323A52;
-    border-radius: 7px;
+    background-color: #181129;
+    border: 1px solid rgba(235, 208, 167, 0.22);
+    border-radius: 8px;
     padding: 7px 14px;
-    color: #F2F4F8;
+    color: #FAF5EE;
 }
 QPushButton:hover {
-    background-color: #2A3147;
-    border-color: #EBD0A7;
+    background-color: #211838;
+    border-color: rgba(235, 208, 167, 0.48);
+    color: #F7E2B6;
+}
+QPushButton:disabled {
+    background-color: #120D1F;
+    border-color: rgba(235, 208, 167, 0.08);
+    color: #6F646B;
 }
 QPushButton#primaryBtn {
-    background-color: #D9B784;
-    color: #101218;
-    border: none;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #E7CDA0, stop:0.56 #C99F67, stop:1 #9D723F);
+    color: #1A120B;
+    border: 1px solid rgba(247, 226, 182, 0.42);
     font-weight: 700;
 }
 QPushButton#primaryBtn:hover {
-    background-color: #EBD0A7;
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F2DCBA, stop:0.56 #D8B079, stop:1 #B0834C);
+}
+QPushButton#primaryBtn:disabled {
+    background-color: #2B221A;
+    border-color: rgba(235, 208, 167, 0.10);
+    color: #7A6B5C;
 }
 QCheckBox {
+    background: transparent;
     spacing: 8px;
-    color: #E3E7F0;
+    color: #EAE0D5;
 }
 QLabel#mutedHint {
-    color: #8E97AE;
+    color: #A99D98;
     font-size: 12px;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 7px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(235, 208, 167, 0.24);
+    border-radius: 3px;
+    min-height: 28px;
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(235, 208, 167, 0.44);
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
+    height: 0px;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 7px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background: rgba(235, 208, 167, 0.24);
+    border-radius: 3px;
+    min-width: 28px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: none;
+    width: 0px;
 }
 """
 
@@ -1071,7 +1146,7 @@ class SettingsDialog(QDialog):
             floating_pill_enabled=self.chk_pill.isChecked(),
         )
 
-    def _set_test_status(self, text: str, color: str = "#8E97AE") -> None:
+    def _set_test_status(self, text: str, color: str = "#A99D98") -> None:
         self.test_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.test_status_label.setStyleSheet(f"color: {color}; font-size: 12px;")
         self.test_status_label.setText(text)
@@ -1089,7 +1164,7 @@ class SettingsDialog(QDialog):
 
     def _on_llm_test_result(self, ok: bool, msg: str) -> None:
         self.test_llm_btn.setEnabled(True)
-        self._set_test_status(msg, "#34D399" if ok else "#F87171")
+        self._set_test_status(msg, "#86D6BC" if ok else "#EF91A2")
 
     def _run_backup_llm_test(self) -> None:
         bak_cfg = self._build_candidate_config().backup_llm_config() or AppConfig(
@@ -1101,7 +1176,7 @@ class SettingsDialog(QDialog):
         )
         self.test_backup_llm_btn.setEnabled(False)
         self.backup_status_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.backup_status_label.setStyleSheet("color: #8E97AE; font-size: 12px;")
+        self.backup_status_label.setStyleSheet("color: #A99D98; font-size: 12px;")
         self.backup_status_label.setText("正在向备用接口发送测试句，请稍候...")
 
         def _worker() -> None:
@@ -1113,7 +1188,7 @@ class SettingsDialog(QDialog):
     def _on_backup_llm_test_result(self, ok: bool, msg: str) -> None:
         self.test_backup_llm_btn.setEnabled(True)
         self.backup_status_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.backup_status_label.setStyleSheet(f"color: {'#34D399' if ok else '#F87171'}; font-size: 12px;")
+        self.backup_status_label.setStyleSheet(f"color: {'#86D6BC' if ok else '#EF91A2'}; font-size: 12px;")
         self.backup_status_label.setText(msg)
 
     def _run_ollama_detect(self) -> None:
@@ -1132,7 +1207,7 @@ class SettingsDialog(QDialog):
         if status == "no_models":
             self._set_test_status(
                 f"已检测到本机 Ollama 正在运行，但尚未下载任何模型。请在终端运行「{OLLAMA_DEFAULT_PULL_CMD}」后重新探测。",
-                "#FBBF24",
+                "#EBD0A7",
             )
             self.ollama_copy_cmd_btn.setVisible(True)
             self.ollama_help_widget.setVisible(True)
@@ -1140,7 +1215,7 @@ class SettingsDialog(QDialog):
         if status != "ok" or not models:
             self._set_test_status(
                 "未检测到运行中的本机 Ollama（127.0.0.1:11434）。不影响你当前使用的云端接口；如未安装或未启动，可点击下方查看配置提醒与官网下载。",
-                "#FBBF24",
+                "#EBD0A7",
             )
             self.ollama_copy_cmd_btn.setVisible(False)
             self.ollama_help_widget.setVisible(True)
@@ -1156,7 +1231,7 @@ class SettingsDialog(QDialog):
         self.chk_llm_enabled.setChecked(True)
         self._set_test_status(
             f"检测到本机 Ollama 模型：{', '.join(str(m) for m in models[:5])}（已自动填入 {models[0]}，保存即生效 0 费用离线 AI 整理）",
-            "#34D399",
+            "#86D6BC",
         )
 
     def _show_ollama_guide_dialog(self) -> None:
@@ -1201,7 +1276,7 @@ class SettingsDialog(QDialog):
 
     def _copy_ollama_pull_cmd(self) -> None:
         self._copy_text(OLLAMA_DEFAULT_PULL_CMD)
-        self._set_test_status(f"已复制命令：{OLLAMA_DEFAULT_PULL_CMD}（在终端粘贴运行后重新探测）", "#34D399")
+        self._set_test_status(f"已复制命令：{OLLAMA_DEFAULT_PULL_CMD}（在终端粘贴运行后重新探测）", "#86D6BC")
 
     def _open_ollama_models_dir(self) -> None:
         ollama_dir = Path.home() / ".ollama"
@@ -1209,7 +1284,7 @@ class SettingsDialog(QDialog):
         if target.exists():
             os.startfile(str(target))
         else:
-            self._set_test_status("本机尚未生成 Ollama 模型目录（无需清理）。", "#8E97AE")
+            self._set_test_status("本机尚未生成 Ollama 模型目录（无需清理）。", "#A99D98")
 
     def _reload_history_list(self) -> None:
         self._history_entries = load_history()
@@ -1356,7 +1431,7 @@ class SettingsDialog(QDialog):
 
     def _save_settings_only(self) -> None:
         if self._apply_current_settings():
-            self.status_hint.setStyleSheet("color: #34D399; font-size: 12px;")
+            self.status_hint.setStyleSheet("color: #86D6BC; font-size: 12px;")
             self.status_hint.setText("已保存并立即生效（窗口保持打开，可继续修改其他页面）。")
 
     def _save_and_close(self) -> None:

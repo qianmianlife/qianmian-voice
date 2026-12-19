@@ -20,14 +20,14 @@ def build_tray_icon(state: str = "idle") -> QIcon:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     painter.setPen(QPen(QColor(235, 208, 167, 190), 3.0))
-    painter.setBrush(QColor(16, 18, 26))
+    painter.setBrush(QColor(16, 11, 28))
     painter.drawRoundedRect(QRectF(4, 4, 56, 56), 16, 16)
 
     mic_color = {
-        "recording": QColor(52, 211, 153),
-        "command": QColor(196, 152, 255),
-        "processing": QColor(245, 196, 114),
-        "error": QColor(248, 113, 113),
+        "recording": QColor(134, 214, 188),
+        "command": QColor(191, 162, 224),
+        "processing": QColor(235, 208, 167),
+        "error": QColor(239, 145, 162),
     }.get(state, QColor(235, 208, 167))
 
     painter.setPen(Qt.PenStyle.NoPen)

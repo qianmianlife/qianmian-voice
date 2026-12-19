@@ -207,7 +207,7 @@ def _clean_gemini_model_name(model: str) -> str:
         m = m[len("gemini/"):]
     if m.startswith("models/"):
         m = m[len("models/"):]
-    return m or "gemini-3.8-flash"
+    return m or "gemini-3.5-flash-lite"
 
 
 def build_gemini_native_urls(

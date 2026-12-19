@@ -926,9 +926,7 @@ class SettingsDialog(QDialog):
         else:
             preset = LLM_PROVIDER_PRESETS.get(bak_provider, {})
             self.backup_base_url_edit.setText(preset.get("base_url", ""))
-            self.backup_model_edit.setText(
-                "gemini-3.5-flash-lite" if bak_provider == "gemini" else preset.get("model", "")
-            )
+            self.backup_model_edit.setText(preset.get("model", ""))
             self.backup_api_key_edit.clear()
         for i in range(self.style_combo.count()):
             if self.style_combo.itemData(i) == cfg.llm_style:
@@ -1008,9 +1006,7 @@ class SettingsDialog(QDialog):
         preset = LLM_PROVIDER_PRESETS.get(provider, {})
         if provider != "custom":
             self.backup_base_url_edit.setText(preset.get("base_url", ""))
-            self.backup_model_edit.setText(
-                "gemini-3.5-flash-lite" if provider == "gemini" else preset.get("model", "")
-            )
+            self.backup_model_edit.setText(preset.get("model", ""))
 
     def _build_candidate_config(self) -> AppConfig:
         return AppConfig(

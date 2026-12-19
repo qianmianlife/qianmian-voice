@@ -93,7 +93,7 @@ LLM_PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     "gemini": {
         "label": "Google Gemini（原生接口 · 兼容 AIza / AQ. 密钥）",
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
-        "model": "gemini-3.8-flash",
+        "model": "gemini-3.5-flash-lite",
     },
     "openai": {
         "label": "OpenAI",

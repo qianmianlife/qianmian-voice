@@ -10,6 +10,7 @@ from voice_typist.llm_polisher import (
     build_polish_messages,
     build_rewrite_messages,
     detect_local_ollama_models,
+    probe_local_ollama,
     validate_endpoint_url,
 )
 
@@ -98,6 +99,19 @@ def test_detect_local_ollama_models_mocked():
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     assert detect_local_ollama_models(http_client=client) == ["qwen2.5:3b", "llama3.2:3b"]
+    assert probe_local_ollama(http_client=client) == ("ok", ["qwen2.5:3b", "llama3.2:3b"])
+
+    empty_client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"models": []})))
+    assert probe_local_ollama(http_client=empty_client) == ("no_models", [])
+
+    err_client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(500)))
+    assert probe_local_ollama(http_client=err_client) == ("not_running", [])
+
+    def _fail(_r: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    down_client = httpx.Client(transport=httpx.MockTransport(_fail))
+    assert probe_local_ollama(http_client=down_client) == ("not_running", [])
 
 
 def test_selection_rewrite_and_empty_generate_mocked():

@@ -9,13 +9,21 @@ from voice_typist.config import (
     AppConfig,
     HistoryEntry,
     append_history,
+    append_hotword_alias,
+    clear_ai_corrections,
     clear_learned_terms,
     extract_corrected_terms,
+    extract_correction_pairs,
+    get_ai_learned_llm_terms,
     get_learned_llm_terms,
+    get_pending_ai_hotword_candidates,
+    get_system_hardware_summary,
     load_config,
     load_history,
     protect_secret,
+    record_ai_correction,
     record_manual_correction,
+    resolve_ai_hotword_candidate,
     save_config,
     unprotect_secret,
     update_history_final_text,
@@ -164,3 +172,43 @@ def test_protect_secret_fails_closed_when_dpapi_errors(monkeypatch):
     monkeypatch.setattr(ctypes.windll, "crypt32", _BrokenCrypt32(), raising=False)
     with pytest.raises(RuntimeError, match="DPAPI"):
         protect_secret("sk-must-never-fallback-to-base64")
+
+
+def test_ai_dual_pool_corrections_and_alias_merge(tmp_path):
+    assert extract_correction_pairs("用CODX写代码", "用Codex写代码") == [("CODX", "Codex")]
+    assert extract_correction_pairs("保证不了一次性", "保证不了一致性") == [("一次性", "一致性")]
+    assert extract_correction_pairs("不够丰富，风境", "不够丰富，分镜") == [("风境", "分镜")]
+    assert extract_correction_pairs("那个今天开会", "今天开会。") == []
+    assert extract_correction_pairs("今天天气不错我们去公园散步吧", "明天要下雨还是在家加班写代码") == []
+
+    ai_path = tmp_path / "ai_pairs.json"
+    record_ai_correction("用CODX", "用Codex", path=ai_path)
+    assert get_ai_learned_llm_terms(path=ai_path) == []
+    record_ai_correction("用CODX", "用Codex", path=ai_path)
+    assert get_ai_learned_llm_terms(path=ai_path) == ["Codex"]
+    assert get_pending_ai_hotword_candidates(path=ai_path) == []
+    record_ai_correction("用CODX", "用Codex", path=ai_path)
+    assert get_pending_ai_hotword_candidates(path=ai_path) == [("CODX", "Codex", 3)]
+    assert get_pending_ai_hotword_candidates(path=ai_path, existing_hotwords="Codex | CODX ~~~ 别改") == []
+
+    resolve_ai_hotword_candidate("CODX", "Codex", path=ai_path)
+    assert record_ai_correction("用CODX", "用Codex", path=ai_path) == []
+    assert get_pending_ai_hotword_candidates(path=ai_path) == []
+    clear_ai_corrections(path=ai_path)
+    assert not ai_path.exists()
+
+    merged = append_hotword_alias("Codex | 扣得 ~~~ 别改\n", "Codex", "CODX")
+    assert merged == "Codex | 扣得 | CODX ~~~ 别改\n"
+    assert append_hotword_alias(merged, "Codex", "codex") == merged
+    assert append_hotword_alias("分镜", "GitHub", "吉哈布") == "分镜\nGitHub | 吉哈布\n"
+    assert append_hotword_alias("", "Codex", "codex") == "Codex\n"
+
+
+def test_get_system_hardware_summary():
+    import sys
+
+    ram_gb, free_gb = get_system_hardware_summary()
+    assert isinstance(ram_gb, float) and isinstance(free_gb, float)
+    assert ram_gb >= 0 and free_gb >= 0
+    if sys.platform == "win32":
+        assert ram_gb > 0

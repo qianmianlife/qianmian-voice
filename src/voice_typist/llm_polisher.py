@@ -675,8 +675,8 @@ class LlmPolisher:
         return False, res.error_note or "连接失败，请检查地址、模型名和 API Key"
 
 
-def detect_local_ollama_models(http_client: httpx.Client | None = None) -> list[str]:
-    """Query strictly loopback Ollama daemon (127.0.0.1:11434) for installed local models."""
+def probe_local_ollama(http_client: httpx.Client | None = None) -> tuple[str, list[str]]:
+    """Probe strictly loopback Ollama daemon (127.0.0.1:11434) -> ('ok'|'no_models'|'not_running', models)."""
     url = "http://127.0.0.1:11434/api/tags"
     try:
         if http_client is not None:
@@ -685,9 +685,15 @@ def detect_local_ollama_models(http_client: httpx.Client | None = None) -> list[
             with httpx.Client(timeout=1.5, trust_env=False) as client:
                 resp = client.get(url)
         if resp.status_code != 200:
-            return []
+            return "not_running", []
         data = resp.json()
         models = data.get("models") or []
-        return [str(m["name"]) for m in models if isinstance(m, dict) and m.get("name")]
-    except Exception:
-        return []
+        names = [str(m["name"]) for m in models if isinstance(m, dict) and m.get("name")]
+        return ("ok", names) if names else ("no_models", [])
+    except (httpx.HTTPError, ValueError):
+        return "not_running", []
+
+
+def detect_local_ollama_models(http_client: httpx.Client | None = None) -> list[str]:
+    """Query strictly loopback Ollama daemon (127.0.0.1:11434) for installed local models."""
+    return probe_local_ollama(http_client=http_client)[1]

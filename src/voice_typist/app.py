@@ -28,10 +28,12 @@ from .config import (
     PROJECT_ROOT,
     append_history,
     ensure_data_files,
+    get_ai_learned_llm_terms,
     get_learned_llm_terms,
     load_config,
     load_history,
     now_iso_local,
+    record_ai_correction,
     save_config,
 )
 from .llm_polisher import LlmPolisher
@@ -469,7 +471,7 @@ class VoiceTypistApp:
                         cfg_snapshot,
                         selected_text=captured_selection,
                         similar_hotwords=zh_inst.similar_hotwords,
-                        all_hotwords=get_learned_llm_terms() + self.text_pipeline.get_all_hotword_terms(),
+                        all_hotwords=list(dict.fromkeys(get_learned_llm_terms() + get_ai_learned_llm_terms() + self.text_pipeline.get_all_hotword_terms())),
                         app_category=app_category,
                     )
                     if not rw_res.used_llm or not rw_res.text:
@@ -547,7 +549,7 @@ class VoiceTypistApp:
                         local_text,
                         cfg_snapshot,
                         similar_hotwords=zh_res.similar_hotwords,
-                        all_hotwords=get_learned_llm_terms() + self.text_pipeline.get_all_hotword_terms(),
+                        all_hotwords=list(dict.fromkeys(get_learned_llm_terms() + get_ai_learned_llm_terms() + self.text_pipeline.get_all_hotword_terms())),
                         app_category=app_category,
                     )
                     llm_ms = pol_res.elapsed_ms
@@ -591,6 +593,8 @@ class VoiceTypistApp:
                         ),
                         max_items=cfg_snapshot.max_history_items,
                     )
+                    if used_llm and final_text != local_text:
+                        record_ai_correction(local_text, final_text)
 
                 total_sec = time.perf_counter() - t_all
                 preview = final_text.replace("\n", " ")
@@ -656,6 +660,7 @@ class VoiceTypistApp:
             on_save=self._apply_saved_settings,
             is_autostart_fn=is_autostart_enabled,
             on_pause_hook=self.hotkey_listener.set_paused,
+            on_hotwords_changed=self._reload_hotwords_from_disk,
         )
         dlg.tabs.setCurrentIndex(tab_index)
         self._settings_dialog = dlg

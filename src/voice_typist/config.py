@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 from typing import Any
 
 from . import APP_NAME
@@ -29,6 +30,7 @@ HOTWORDS_FILE = DATA_DIR / "hotwords.txt"
 HOT_RULES_FILE = DATA_DIR / "hot_rules.txt"
 HISTORY_FILE = DATA_DIR / "history.json"
 CORRECTIONS_FILE = DATA_DIR / "correction_counts.json"
+AI_CORRECTIONS_FILE = DATA_DIR / "ai_correction_pairs.json"
 
 
 # ---------------------------------------------------------------------------
@@ -723,32 +725,91 @@ def clear_history(history_path: Path = HISTORY_FILE) -> None:
         history_path.write_text("[]", encoding="utf-8")
 
 
+_ASCII_PAIR_RE = re.compile(r"[A-Za-z0-9]{2}")
+_TERM_EDGES_RE = re.compile(r"^[^\u4e00-\u9fffA-Za-z0-9._+-]+|[^\u4e00-\u9fffA-Za-z0-9._+-]+$")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+def get_system_hardware_summary() -> tuple[float, float]:
+    """Return (total_ram_gb, home_drive_free_gb) via Win32 + shutil (zero subprocess/network)."""
+    try:
+        stat = _MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return 0.0, 0.0
+        free_gb = shutil.disk_usage(Path.home()).free / (1024 ** 3)
+        return stat.ullTotalPhys / (1024 ** 3), free_gb
+    except (AttributeError, OSError):
+        return 0.0, 0.0
+
+
+def _expand_term_span(text: str, s: int, e: int) -> str:
+    while s > 0 and _ASCII_PAIR_RE.match(text, s - 1):
+        s -= 1
+    while 0 < e < len(text) and _ASCII_PAIR_RE.match(text, e - 1):
+        e += 1
+    term = _TERM_EDGES_RE.sub("", text[s:e])
+    if _CJK_RE.fullmatch(term):
+        s = text.index(term, s, e)
+        e = s + 1
+        if s > 0 and _CJK_RE.match(text, s - 1):
+            s -= 1
+        if _CJK_RE.match(text, e):
+            e += 1
+        term = text[s:e]
+    return term
+
+
 def extract_corrected_terms(original: str, corrected: str) -> list[str]:
-    ascii_pair = re.compile(r"[A-Za-z0-9]{2}")
-    edges = re.compile(r"^[^\u4e00-\u9fffA-Za-z0-9._+-]+|[^\u4e00-\u9fffA-Za-z0-9._+-]+$")
-    cjk = re.compile(r"[\u4e00-\u9fff]")
     terms = []
     for tag, i1, i2, s, e in difflib.SequenceMatcher(None, original, corrected).get_opcodes():
         if tag not in ("replace", "insert"):
             continue
-        while s > 0 and ascii_pair.match(corrected, s - 1):
-            s -= 1
-        while e < len(corrected) and ascii_pair.match(corrected, e - 1):
-            e += 1
-        term = edges.sub("", corrected[s:e])
-        if cjk.fullmatch(term):
-            s = corrected.index(term, s, e)
-            e = s + 1
-            if s > 0 and cjk.match(corrected, s - 1):
-                s -= 1
-            if cjk.match(corrected, e):
-                e += 1
-            term = corrected[s:e]
+        term = _expand_term_span(corrected, s, e)
         if not 2 <= len(term) <= 16 or term.isdigit() or re.search(r"\s", term):
             continue
-        if term != edges.sub("", original[i1:i2]) and term not in terms:
+        if term != _TERM_EDGES_RE.sub("", original[i1:i2]) and term not in terms:
             terms.append(term)
     return terms
+
+
+def extract_correction_pairs(original: str, corrected: str) -> list[tuple[str, str]]:
+    """Extract focused (wrong, right) replacement pairs, skipping inserts, deletes, and heavy rewrites."""
+    src, dst = original.strip(), corrected.strip()
+    if not src or not dst or src == dst:
+        return []
+    matcher = difflib.SequenceMatcher(None, src, dst)
+    if len(src) >= 8 and matcher.ratio() < 0.55:
+        return []
+    pairs: list[tuple[str, str]] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "replace":
+            continue
+        old, new = _expand_term_span(src, i1, i2), _expand_term_span(dst, j1, j2)
+        if not (2 <= len(old) <= 12 and 2 <= len(new) <= 16) or old == new:
+            continue
+        if old.isdigit() or new.isdigit() or re.search(r"\s", old) or re.search(r"\s", new):
+            continue
+        if abs(len(old) - len(new)) > 6 or max(len(old), len(new)) > min(len(old), len(new)) * 3:
+            continue
+        if (old, new) not in pairs:
+            pairs.append((old, new))
+    return pairs
 
 
 def _load_correction_counts(path: Path) -> dict[str, int]:
@@ -794,6 +855,120 @@ def get_learned_llm_terms(
 
 def clear_learned_terms(*, path: Path = CORRECTIONS_FILE) -> None:
     path.unlink(missing_ok=True)
+
+
+def _load_ai_corrections(path: Path) -> tuple[dict[str, int], list[str]]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, []
+    counts_raw = raw.get("counts")
+    ignored_raw = raw.get("ignored")
+    counts = {str(k): int(v) for k, v in counts_raw.items()} if isinstance(counts_raw, dict) else {}
+    ignored = list(dict.fromkeys(str(k) for k in ignored_raw)) if isinstance(ignored_raw, list) else []
+    return counts, ignored
+
+
+def record_ai_correction(
+    original: str, corrected: str, *, max_pairs: int = 500, path: Path = AI_CORRECTIONS_FILE,
+) -> list[tuple[str, str, int]]:
+    pairs = extract_correction_pairs(original, corrected)
+    if not pairs:
+        return []
+    counts, ignored = _load_ai_corrections(path)
+    ignored_set = set(ignored)
+    updated: list[tuple[str, str, int]] = []
+    for old, new in pairs:
+        key = f"{old}\t{new}"
+        if key in ignored_set:
+            continue
+        counts[key] = counts.get(key, 0) + 1
+        updated.append((old, new, counts[key]))
+    if not updated:
+        return []
+    if len(counts) > max_pairs:
+        counts = {k: counts[k] for k in sorted(counts, key=lambda k: (-counts[k], k))[:max_pairs]}
+    _write_json_atomic(path, {"counts": counts, "ignored": ignored[-max_pairs:]})
+    return updated
+
+
+def get_ai_learned_llm_terms(
+    *, min_count: int = 2, limit: int = 20, path: Path = AI_CORRECTIONS_FILE,
+) -> list[str]:
+    counts, ignored = _load_ai_corrections(path)
+    ignored_set = set(ignored)
+    totals: dict[str, int] = {}
+    for key, count in counts.items():
+        if key in ignored_set or "\t" not in key:
+            continue
+        _, new = key.split("\t", 1)
+        totals[new] = totals.get(new, 0) + count
+    return sorted((t for t, c in totals.items() if c >= min_count), key=lambda t: (-totals[t], t))[:limit]
+
+
+def get_pending_ai_hotword_candidates(
+    *, min_count: int = 3, limit: int = 30, path: Path = AI_CORRECTIONS_FILE, existing_hotwords: str = "",
+) -> list[tuple[str, str, int]]:
+    existing_pairs: set[tuple[str, str]] = set()
+    for line in existing_hotwords.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        tokens = [t.strip().lower() for t in stripped.partition("~~~")[0].split("|") if t.strip()]
+        if tokens:
+            existing_pairs.update((tok, tokens[0]) for tok in tokens)
+    counts, ignored = _load_ai_corrections(path)
+    ignored_set = set(ignored)
+    candidates: list[tuple[str, str, int]] = []
+    for key, count in counts.items():
+        if count < min_count or key in ignored_set or "\t" not in key:
+            continue
+        old, new = key.split("\t", 1)
+        if (old.lower(), new.lower()) in existing_pairs:
+            continue
+        candidates.append((old, new, count))
+    return sorted(candidates, key=lambda item: (-item[2], item[1], item[0]))[:limit]
+
+
+def resolve_ai_hotword_candidate(
+    old: str, new: str, *, max_pairs: int = 500, path: Path = AI_CORRECTIONS_FILE,
+) -> None:
+    counts, ignored = _load_ai_corrections(path)
+    key = f"{old}\t{new}"
+    counts.pop(key, None)
+    if key in ignored:
+        ignored.remove(key)
+    ignored.append(key)
+    _write_json_atomic(path, {"counts": counts, "ignored": ignored[-max_pairs:]})
+
+
+def clear_ai_corrections(*, path: Path = AI_CORRECTIONS_FILE) -> None:
+    path.unlink(missing_ok=True)
+
+
+def append_hotword_alias(hotwords_text: str, correct: str, wrong: str) -> str:
+    clean_correct, clean_wrong = correct.strip(), wrong.strip()
+    if not clean_correct or not clean_wrong:
+        return hotwords_text
+    lines = hotwords_text.splitlines()
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        main, sep, tail = line.partition("~~~")
+        tokens = [t.strip() for t in main.split("|") if t.strip()]
+        if not tokens or tokens[0].lower() != clean_correct.lower():
+            continue
+        if any(t.lower() == clean_wrong.lower() for t in tokens):
+            return hotwords_text
+        rebuilt = " | ".join([*tokens, clean_wrong])
+        lines[idx] = f"{rebuilt} ~~~ {tail.strip()}" if sep else rebuilt
+        return "\n".join(lines) + ("\n" if hotwords_text.endswith("\n") else "")
+    entry = f"{clean_correct} | {clean_wrong}" if clean_correct.lower() != clean_wrong.lower() else clean_correct
+    prefix = "" if (not hotwords_text or hotwords_text.endswith("\n")) else "\n"
+    return f"{hotwords_text}{prefix}{entry}\n"
 
 
 def now_iso_local() -> str:

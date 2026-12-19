@@ -40,6 +40,7 @@ ALLOWED_URL_HOSTS = {
     "aiplatform.googleapis.com",
     "api.openai.com",
     "api.groq.com",
+    "ollama.com",
     "127.0.0.1:11434",
     "127.0.0.1",
     "localhost",
@@ -131,6 +132,11 @@ def test_pyside6_ui_offscreen_smoke():
         is_autostart_fn=lambda: False,
     )
     assert dlg.tabs.count() == 5
+    dlg._on_ollama_detected("not_running", [])
+    assert not dlg.ollama_help_widget.isHidden()
+    assert dlg.ollama_copy_cmd_btn.isHidden()
+    dlg._on_ollama_detected("no_models", [])
+    assert not dlg.ollama_copy_cmd_btn.isHidden()
     dlg.close()
 
     qhw = QuickHotwordDialog()

@@ -7,8 +7,8 @@ from pathlib import Path
 import threading
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -43,16 +43,25 @@ from ..config import (
     LLM_PROVIDER_PRESETS,
     POLISH_STYLES,
     HistoryEntry,
+    append_hotword_alias,
+    clear_ai_corrections,
     clear_history,
     clear_learned_terms,
+    get_ai_learned_llm_terms,
     get_learned_llm_terms,
+    get_pending_ai_hotword_candidates,
+    get_system_hardware_summary,
     get_user_secrets_file,
     load_history,
     record_manual_correction,
+    resolve_ai_hotword_candidate,
     update_history_final_text,
 )
-from ..llm_polisher import LlmPolisher, detect_local_ollama_models
+from ..llm_polisher import LlmPolisher, probe_local_ollama
 from ..win_hotkey import vk_to_friendly_name
+
+OLLAMA_DOWNLOAD_URL = "https://ollama.com/download/windows"
+OLLAMA_DEFAULT_PULL_CMD = "ollama run qwen2.5:3b"
 
 DARK_QSS = """
 QDialog, QWidget {
@@ -251,7 +260,7 @@ class SettingsDialog(QDialog):
     """Main tabbed configuration, hotword glossary, history, and security audit dialog."""
 
     test_finished = Signal(bool, str)
-    ollama_detected = Signal(list)
+    ollama_detected = Signal(str, list)
 
     def __init__(
         self,
@@ -260,6 +269,7 @@ class SettingsDialog(QDialog):
         on_save: Callable[[AppConfig, str, str, bool], None],
         is_autostart_fn: Callable[[], bool],
         on_pause_hook: Callable[[bool], None] | None = None,
+        on_hotwords_changed: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -267,6 +277,7 @@ class SettingsDialog(QDialog):
         self._on_save = on_save
         self._is_autostart_fn = is_autostart_fn
         self._on_pause_hook = on_pause_hook
+        self._on_hotwords_changed = on_hotwords_changed
         self._polisher = LlmPolisher()
 
         self.setWindowTitle(f"{APP_NAME} · 设置、词库与历史")
@@ -543,7 +554,25 @@ class SettingsDialog(QDialog):
         self.test_status_label = QLabel("")
         self.test_status_label.setObjectName("mutedHint")
         self.test_status_label.setWordWrap(True)
+        self.test_status_label.setTextFormat(Qt.TextFormat.PlainText)
         form.addRow("", self.test_status_label)
+
+        self.ollama_help_widget = QWidget()
+        oh_row = QHBoxLayout(self.ollama_help_widget)
+        oh_row.setContentsMargins(0, 2, 0, 0)
+        oh_row.setSpacing(8)
+        self.ollama_guide_btn = QPushButton("查看配置提醒与官网下载")
+        self.ollama_guide_btn.clicked.connect(self._show_ollama_guide_dialog)
+        self.ollama_copy_cmd_btn = QPushButton("复制拉模型命令")
+        self.ollama_copy_cmd_btn.clicked.connect(self._copy_ollama_pull_cmd)
+        self.ollama_open_models_btn = QPushButton("打开模型目录")
+        self.ollama_open_models_btn.clicked.connect(self._open_ollama_models_dir)
+        oh_row.addWidget(self.ollama_guide_btn)
+        oh_row.addWidget(self.ollama_copy_cmd_btn)
+        oh_row.addWidget(self.ollama_open_models_btn)
+        oh_row.addStretch(1)
+        self.ollama_help_widget.setVisible(False)
+        form.addRow("", self.ollama_help_widget)
         layout.addWidget(api_box)
 
         style_box = QGroupBox("整理风格与场景提示")
@@ -583,6 +612,26 @@ class SettingsDialog(QDialog):
 
         self.hotwords_edit = QPlainTextEdit()
         layout.addWidget(self.hotwords_edit, 3)
+
+        pending_box = QGroupBox("AI 自动纠错待审核候选（同词纠偏满 3 次，确认后才进入离线热词）")
+        p_layout = QVBoxLayout(pending_box)
+        p_layout.setSpacing(6)
+        self.pending_hw_list = QListWidget()
+        self.pending_hw_list.setMaximumHeight(92)
+        p_layout.addWidget(self.pending_hw_list)
+        p_row = QHBoxLayout()
+        self.approve_hw_btn = QPushButton("加入离线热词")
+        self.approve_hw_btn.setObjectName("primaryBtn")
+        self.approve_hw_btn.clicked.connect(self._approve_pending_hotword)
+        self.ignore_hw_btn = QPushButton("忽略")
+        self.ignore_hw_btn.clicked.connect(self._ignore_pending_hotword)
+        self.pending_hw_status = QLabel("")
+        self.pending_hw_status.setObjectName("mutedHint")
+        p_row.addWidget(self.approve_hw_btn)
+        p_row.addWidget(self.ignore_hw_btn)
+        p_row.addWidget(self.pending_hw_status, 1)
+        p_layout.addLayout(p_row)
+        layout.addWidget(pending_box)
 
         rule_lbl = QLabel("精确正则替换规则（格式：原模式 = 替换文本，等号两侧各留 1 个空格）：")
         rule_lbl.setObjectName("mutedHint")
@@ -809,6 +858,7 @@ class SettingsDialog(QDialog):
             self.hotwords_edit.setPlainText(HOTWORDS_FILE.read_text(encoding="utf-8"))
         if HOT_RULES_FILE.exists():
             self.hot_rules_edit.setPlainText(HOT_RULES_FILE.read_text(encoding="utf-8"))
+        self._reload_pending_ai_candidates()
 
         # History tab
         self.chk_save_history.setChecked(cfg.save_history)
@@ -911,10 +961,15 @@ class SettingsDialog(QDialog):
             floating_pill_enabled=self.chk_pill.isChecked(),
         )
 
+    def _set_test_status(self, text: str, color: str = "#8E97AE") -> None:
+        self.test_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.test_status_label.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.test_status_label.setText(text)
+
     def _run_llm_test(self) -> None:
         candidate = self._build_candidate_config()
         self.test_llm_btn.setEnabled(False)
-        self.test_status_label.setText("正在向你配置的接口发送测试句，请稍候...")
+        self._set_test_status("正在向你配置的接口发送测试句，请稍候...")
 
         def _worker() -> None:
             ok, msg = self._polisher.test_connection(candidate)
@@ -924,27 +979,38 @@ class SettingsDialog(QDialog):
 
     def _on_llm_test_result(self, ok: bool, msg: str) -> None:
         self.test_llm_btn.setEnabled(True)
-        color = "#34D399" if ok else "#F87171"
-        self.test_status_label.setStyleSheet(f"color: {color}; font-size: 12px;")
-        self.test_status_label.setText(msg)
+        self._set_test_status(msg, "#34D399" if ok else "#F87171")
 
     def _run_ollama_detect(self) -> None:
         self.detect_ollama_btn.setEnabled(False)
-        self.test_status_label.setStyleSheet("color: #8E97AE; font-size: 12px;")
-        self.test_status_label.setText("正在探测本机 127.0.0.1:11434 Ollama 服务...")
+        self.ollama_help_widget.setVisible(False)
+        self._set_test_status("正在探测本机 127.0.0.1:11434 Ollama 服务...")
 
         def _worker() -> None:
-            models = detect_local_ollama_models()
-            self.ollama_detected.emit(models)
+            status, models = probe_local_ollama()
+            self.ollama_detected.emit(status, models)
 
         threading.Thread(target=_worker, daemon=True, name="ollama-detect").start()
 
-    def _on_ollama_detected(self, models: list) -> None:
+    def _on_ollama_detected(self, status: str, models: list) -> None:
         self.detect_ollama_btn.setEnabled(True)
-        if not models:
-            self.test_status_label.setStyleSheet("color: #F87171; font-size: 12px;")
-            self.test_status_label.setText("未检测到运行中的本机 Ollama（127.0.0.1:11434）；如需离线 AI 整理可先安装 Ollama。")
+        if status == "no_models":
+            self._set_test_status(
+                f"已检测到本机 Ollama 正在运行，但尚未下载任何模型。请在终端运行「{OLLAMA_DEFAULT_PULL_CMD}」后重新探测。",
+                "#FBBF24",
+            )
+            self.ollama_copy_cmd_btn.setVisible(True)
+            self.ollama_help_widget.setVisible(True)
             return
+        if status != "ok" or not models:
+            self._set_test_status(
+                "未检测到运行中的本机 Ollama（127.0.0.1:11434）。不影响你当前使用的云端接口；如未安装或未启动，可点击下方查看配置提醒与官网下载。",
+                "#FBBF24",
+            )
+            self.ollama_copy_cmd_btn.setVisible(False)
+            self.ollama_help_widget.setVisible(True)
+            return
+        self.ollama_help_widget.setVisible(False)
         for i in range(self.provider_combo.count()):
             if self.provider_combo.itemData(i) == "ollama":
                 self.provider_combo.setCurrentIndex(i)
@@ -953,10 +1019,62 @@ class SettingsDialog(QDialog):
         self.model_edit.setText(str(models[0]))
         self.api_key_edit.clear()
         self.chk_llm_enabled.setChecked(True)
-        self.test_status_label.setStyleSheet("color: #34D399; font-size: 12px;")
-        self.test_status_label.setText(
-            f"检测到本机 Ollama 模型：{', '.join(str(m) for m in models[:5])}（已自动填入 {models[0]}，保存即生效 0 费用离线 AI 整理）"
+        self._set_test_status(
+            f"检测到本机 Ollama 模型：{', '.join(str(m) for m in models[:5])}（已自动填入 {models[0]}，保存即生效 0 费用离线 AI 整理）",
+            "#34D399",
         )
+
+    def _show_ollama_guide_dialog(self) -> None:
+        ram_gb, free_gb = get_system_hardware_summary()
+        if ram_gb >= 15.0 and free_gb >= 10.0:
+            verdict = f"本机体检（内存约 {ram_gb:.1f} GB / 用户盘剩余 {free_gb:.1f} GB）：配置充足，可尝试轻量模型（qwen2.5:3b）或中等模型（qwen2.5:7b）。"
+        elif ram_gb >= 7.5 and free_gb >= 6.0:
+            verdict = f"本机体检（内存约 {ram_gb:.1f} GB / 用户盘剩余 {free_gb:.1f} GB）：仅建议轻量模型（qwen2.5:1.5b 或 3b）；若无独立显卡，纯 CPU 润色会偏慢，日常更推荐免费云端接口。"
+        elif ram_gb > 0:
+            verdict = f"本机体检（内存约 {ram_gb:.1f} GB / 用户盘剩余 {free_gb:.1f} GB）：内存或磁盘空间偏紧，不建议安装本机 Ollama，建议直接使用免费云端接口（如硅基流动或 Google AI Studio）。"
+        else:
+            verdict = "未能自动读取本机内存与磁盘空间，请自行确认：轻量模型建议 8 GB 以上内存，用户盘至少预留 6 GB 空间。"
+
+        box = QMessageBox(self)
+        box.setWindowTitle("本机 Ollama 安装前提醒与卸载说明")
+        box.setStyleSheet(DARK_QSS)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(
+            f"{verdict}\n\n"
+            "1. 是否需要安装：\n"
+            "   软件自带的「本地语音转写」已免费离线；Ollama 仅负责「离线 AI 润色」。\n"
+            "   如果不是必须彻底断网，普通用户用免费云端接口通常更轻、更快、更准。\n\n"
+            "2. 体积与配置：\n"
+            "   主程序与运行组件约几百 MB 到几 GB，加上至少 1 个本地模型（qwen2.5:3b 约 2 GB，\n"
+            "   qwen2.5:7b 约 4.7 GB），默认保存在当前用户盘。\n\n"
+            "3. 安全安装方式：\n"
+            "   为守住零后门承诺，本软件不静默下载或执行安装包。点击下方按钮将打开浏览器前往\n"
+            "   Ollama 官方 Windows 下载页；装好后在终端运行「ollama run qwen2.5:3b」，再回来点探测。\n\n"
+            "4. 两步彻底卸载：\n"
+            "   ① 在 Windows「设置 → 应用 → 安装的应用」中一键卸载 Ollama 主程序；\n"
+            "   ② 若模型文件残留占用空间，点击下方「打开模型目录」删除 models 文件夹即可。"
+        )
+        dl_btn = box.addButton("前往 Ollama 官网下载", QMessageBox.ButtonRole.AcceptRole)
+        dir_btn = box.addButton("打开模型目录（卸载清理）", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("暂不安装", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == dl_btn:
+            QDesktopServices.openUrl(QUrl(OLLAMA_DOWNLOAD_URL))
+        elif clicked == dir_btn:
+            self._open_ollama_models_dir()
+
+    def _copy_ollama_pull_cmd(self) -> None:
+        self._copy_text(OLLAMA_DEFAULT_PULL_CMD)
+        self._set_test_status(f"已复制命令：{OLLAMA_DEFAULT_PULL_CMD}（在终端粘贴运行后重新探测）", "#34D399")
+
+    def _open_ollama_models_dir(self) -> None:
+        ollama_dir = Path.home() / ".ollama"
+        target = ollama_dir / "models" if (ollama_dir / "models").exists() else ollama_dir
+        if target.exists():
+            os.startfile(str(target))
+        else:
+            self._set_test_status("本机尚未生成 Ollama 模型目录（无需清理）。", "#8E97AE")
 
     def _reload_history_list(self) -> None:
         self._history_entries = load_history()
@@ -974,14 +1092,62 @@ class SettingsDialog(QDialog):
             self.hist_raw_view.clear()
         self._refresh_learn_status()
 
+    def _reload_pending_ai_candidates(self, message: str = "") -> None:
+        self.pending_hw_list.clear()
+        candidates = get_pending_ai_hotword_candidates(
+            existing_hotwords=self.hotwords_edit.toPlainText()
+        )
+        for old, new, count in candidates:
+            item = QListWidgetItem(f"{old}  →  {new}    （AI 已纠偏 {count} 次）")
+            item.setData(Qt.ItemDataRole.UserRole, (old, new))
+            self.pending_hw_list.addItem(item)
+        has_items = bool(candidates)
+        if has_items:
+            self.pending_hw_list.setCurrentRow(0)
+        self.approve_hw_btn.setEnabled(has_items)
+        self.ignore_hw_btn.setEnabled(has_items)
+        if message:
+            self.pending_hw_status.setText(message)
+        elif has_items:
+            self.pending_hw_status.setText(f"共 {len(candidates)} 条待确认候选（选中后点击加入或忽略）。")
+        else:
+            self.pending_hw_status.setText("暂无待审核候选；AI 自动纠偏满 2 次会先供 AI 参考，满 3 次自动出现在这里。")
+
+    def _approve_pending_hotword(self) -> None:
+        item = self.pending_hw_list.currentItem()
+        pair = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not pair:
+            return
+        old, new = pair
+        self.hotwords_edit.setPlainText(append_hotword_alias(self.hotwords_edit.toPlainText(), new, old))
+        disk_text = HOTWORDS_FILE.read_text(encoding="utf-8") if HOTWORDS_FILE.exists() else ""
+        HOTWORDS_FILE.write_text(append_hotword_alias(disk_text, new, old), encoding="utf-8")
+        resolve_ai_hotword_candidate(old, new)
+        if self._on_hotwords_changed:
+            self._on_hotwords_changed()
+        self._reload_pending_ai_candidates(f"已加入离线热词并生效：{new} | {old}")
+        self._refresh_learn_status()
+
+    def _ignore_pending_hotword(self) -> None:
+        item = self.pending_hw_list.currentItem()
+        pair = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not pair:
+            return
+        old, new = pair
+        resolve_ai_hotword_candidate(old, new)
+        self._reload_pending_ai_candidates(f"已忽略：{old} → {new}（不再提示）")
+        self._refresh_learn_status()
+
     def _refresh_learn_status(self, message: str = "") -> None:
         if message:
             self.learn_status_label.setText(message)
             return
-        learned = get_learned_llm_terms()
-        sample = f"（如：{'、'.join(learned[:5])}）" if learned else ""
+        manual = get_learned_llm_terms()
+        ai_auto = get_ai_learned_llm_terms()
+        merged = list(dict.fromkeys(manual + ai_auto))
+        sample = f"（如：{'、'.join(merged[:5])}）" if merged else ""
         self.learn_status_label.setText(
-            f"已收录 AI 高频词：{len(learned)} 个{sample} · 仅按频次喂给 AI 语义参考，不做硬替换。"
+            f"已收录 AI 高频词：{len(merged)} 个（手动 {len(manual)} / AI 自动 {len(ai_auto)}）{sample} · 仅喂给 AI 语义参考，不做硬替换。"
         )
 
     def _save_history_correction(self) -> None:
@@ -1014,10 +1180,12 @@ class SettingsDialog(QDialog):
             self._refresh_learn_status("已保存修改后的文本（本次未提取到 2~16 字独立目标词）。")
 
     def _clear_learned_clicked(self) -> None:
-        reply = QMessageBox.question(self, "重置学习词", "确认清空所有手动纠正计数与已学习 AI 高频词吗？")
+        reply = QMessageBox.question(self, "重置学习词", "确认清空所有手动纠正计数、AI 自动统计词与待审核热词候选吗？")
         if reply == QMessageBox.StandardButton.Yes:
             clear_learned_terms()
-            self._refresh_learn_status("已清空学习词计数。")
+            clear_ai_corrections()
+            self._reload_pending_ai_candidates()
+            self._refresh_learn_status("已清空全部学习词与待审核候选。")
 
     def _on_history_selected(self, row: int) -> None:
         if 0 <= row < len(self._history_entries):
